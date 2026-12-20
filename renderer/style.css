@@ -218,6 +218,7 @@ code{font:11.5px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace}
 }
 .search::placeholder{color:var(--muted)}
 .search:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-soft)}
+.search:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 
 .item-list{flex:1;overflow:auto;min-height:0}
 .cat-head{
@@ -409,6 +410,7 @@ code{font:11.5px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace}
 }
 .ai-input-row input::placeholder{color:var(--muted)}
 .ai-input-row input:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-soft)}
+.ai-input-row input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .ai-foot{flex:none;text-align:center;font-size:10px;color:var(--muted);padding:0 12px 9px;background:var(--panel);opacity:.75}
 
 /* ============ 重复文件 ============ */

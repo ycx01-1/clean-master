@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 清理助手 Pro 应用图标：墨色方砖 + 暖纸白几何扫帚 + 单一钴蓝箍环 -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="#101620"/>
+  <g transform="translate(512 512) rotate(-38) scale(0.94) translate(-512 -512)">
+    <rect x="478" y="92" width="68" height="480" rx="34" fill="#f5f3f0"/>
+    <rect x="420" y="544" width="184" height="104" rx="30" fill="#0060c1"/>
+    <path d="M452 640 H572 Q604 640 610 674 L658 896 Q664 944 618 944 H406 Q360 944 366 896 L414 674 Q420 640 452 640 Z" fill="#f5f3f0"/>
+    <rect x="455" y="724" width="22" height="232" rx="11" fill="#101620"/>
+    <rect x="501" y="724" width="22" height="232" rx="11" fill="#101620"/>
+    <rect x="547" y="724" width="22" height="232" rx="11" fill="#101620"/>
+  </g>
+</svg>

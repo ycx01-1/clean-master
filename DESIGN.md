@@ -60,8 +60,12 @@ VISUAL_DENSITY: 7    # 1 画廊 – 10 驾驶舱 —— 紧凑列表 + 1px 分�
 - 尊重 prefers-reduced-motion
 
 ## 图标
-- 统一使用 Phosphor Icons（regular，currentColor，16–18px）
-- 不用彩色 emoji 当图标
+- **界面图标**：统一使用 Phosphor Icons（regular，currentColor，16–18px）；不用彩色 emoji 当图标
+- **应用图标**（`assets/清理助手图标.svg` 源 → `assets/render-icon.js` 渲染 PNG → `assets/make-ico.js` 生成 7 尺寸 `icon.ico`）：
+  - 墨色圆角方砖 `#101620`（oklch 0.20 0.022 258，圆角 224/1024）
+  - 暖纸白 `#f5f3f0` 的几何扫帚（手柄 + 张开扫头 + 3 道分缝），斜 38°，铺满对角
+  - 单一钴蓝 `#0060c1` 只用在箍环一处，做视觉焦点
+  - 纯平涂色：无渐变、无高光、无星点、无圆形徽章堆叠；16px 下靠「斜线 + 张开扫头」剪影识别
 
 ## 反模式（本契约禁止）
 - 紫蓝渐变 / 橙色渐变按钮 / 多强调色打架

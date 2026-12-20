@@ -1,6 +1,6 @@
 {
   "name": "clean-master",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "description": "清理助手 Pro — 看懂每一个文件，安全地释放 C/D 盘空间",
   "main": "main.js",
   "author": "Clean Master",
@@ -14,7 +14,7 @@
     "appId": "com.cleanmaster.app",
     "productName": "清理助手",
     "directories": {
-      "output": "dist-v8"
+      "output": "dist-v9"
     },
     "icon": "assets/icon.ico",
     "files": [
@@ -23,8 +23,7 @@
       "rules.js",
       "engine.js",
       "renderer/**/*",
-      "assets/**/*.ico",
-      "assets/**/*.png",
+      "assets/icon.ico",
       "package.json"
     ],
     "win": {

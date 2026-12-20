@@ -12,3 +12,6 @@ dist-*/
 *.log
 preview*.png
 .bench*.js
+
+# 旧图标备份
+assets/*-旧.png
