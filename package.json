@@ -1,0 +1,64 @@
+{
+  "name": "clean-master",
+  "version": "2.4.1",
+  "description": "清理助手 Pro — 看懂每一个文件，安全地释放 C/D 盘空间",
+  "main": "main.js",
+  "author": "Clean Master",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64",
+    "dist-dir": "electron-builder --win --dir"
+  },
+  "build": {
+    "appId": "com.cleanmaster.app",
+    "productName": "清理助手",
+    "directories": {
+      "output": "dist-v8"
+    },
+    "icon": "assets/icon.ico",
+    "files": [
+      "main.js",
+      "preload.js",
+      "rules.js",
+      "engine.js",
+      "renderer/**/*",
+      "assets/**/*.ico",
+      "assets/**/*.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "清理助手Pro-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "清理助手"
+    },
+    "portable": {
+      "artifactName": "清理助手Pro-便携版-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@phosphor-icons/core": "^2.1.1",
+    "electron": "32.2.0",
+    "electron-builder": "26.18.0"
+  }
+}

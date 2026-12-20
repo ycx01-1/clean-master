@@ -1,0 +1,14 @@
+# 依赖与缓存
+node_modules/
+.npm-cache/
+data/
+
+# 打包产物
+dist/
+dist-*/
+*-unpacked/
+
+# 运行与调试产物
+*.log
+preview*.png
+.bench*.js
