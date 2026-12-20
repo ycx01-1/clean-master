@@ -608,5 +608,5 @@ module.exports = {
   RULES, HOME, ROOT, norm, tokenize, rulesFor, walk, walkChildren, heuristics,
   isProtected, env, stage, restore, purge, listStaging, discover, bigFiles,
   findDuplicates, hashFile, clearScanCache,
-  stageRoot, getIndex: () => index,
+  stageRoot, getIndex: () => index, dataDir: DATA,
 };

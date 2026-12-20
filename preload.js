@@ -36,4 +36,7 @@ contextBridge.exposeInMainWorld('Engine', {
   recycle: (drive) => call('recycle', { drive }),
   reveal: (path) => call('reveal', { path }),
   pickFolder: () => ipcRenderer.invoke('dialog:folder'),
+  aiConfig: () => call('aiConfig'),
+  aiSaveConfig: (cfg) => call('aiSaveConfig', cfg),
+  aiChat: (payload) => call('aiChat', payload),
 });

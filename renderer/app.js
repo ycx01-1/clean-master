@@ -16,6 +16,7 @@ const S = {
   dupSel: new Set(),
   sel: new Map(), details: new Map(), filter: '', activeId: null, catFilter: null,
   aiTab: 'doc', aiChat: [], aiItemId: null,
+  aiCfg: { baseUrl: '', model: '', hasKey: false, enabled: true, keyTail: '' }, aiPending: false,
 };
 
 /* ---------- 工具 ---------- */
@@ -43,6 +44,7 @@ async function call(method, ...args) {
 /* ---------- 启动 ---------- */
 async function boot() {
   try { S.env = await call('env'); } catch { return; }
+  try { S.aiCfg = await window.Engine.aiConfig(); } catch {}
   renderDrives();
   const biggest = [...S.env.drives].sort((a, b) => (a.free / a.total) - (b.free / b.total))[0];
   if (biggest) S.drive = biggest.letter;
@@ -268,14 +270,17 @@ function renderDetail(it) {
 
 /* ---------- AI 问答面板 ---------- */
 function activeItem() { return findItem(S.activeId); }
+function aiRemoteOn() { return !!(S.aiCfg && S.aiCfg.enabled && S.aiCfg.hasKey); }
 function renderAI() {
   const it = activeItem();
   const body = $('#dpBody');
+  const remote = aiRemoteOn();
   if (!it) {
     body.innerHTML = `<div class="ai-wrap">
       <div class="ai-hero"><div class="ai-hero-ico">${icon('robot', 22)}</div><b>清理助手 AI</b>
-        <p>先点左侧任意一项，我就能结合它的真实数据回答你的问题。全程本地运行，不联网、不上传。</p></div>
+        <p>先点左侧任意一项，我就能结合它的真实数据回答你的问题。${remote ? `已接入大模型「${esc(S.aiCfg.model)}」，会真正推理后回答。` : '当前是本地规则速答：用这一项的真实扫描数据和内置说明即时生成，不联网。'}</p></div>
       <div class="ai-hint">例如：这个能删吗？为什么占这么大？删了会怎样？会不会丢我的文件？</div>
+      <button class="ai-foot ${remote ? 'remote' : ''}" id="aiModelBtn">${remote ? `大模型深度思考 · ${esc(S.aiCfg.model)} · 点击设置` : '本地规则速答（未接大模型）· 点击接入 DeepSeek 等'}</button>
     </div>`;
     return;
   }
@@ -285,9 +290,9 @@ function renderAI() {
   const msgs = S.aiChat.length
     ? S.aiChat.map(m => m.role === 'user'
         ? `<div class="ai-msg user"><div class="am-bubble">${esc(m.text)}</div></div>`
-        : `<div class="ai-msg bot"><div class="am-avatar">${icon('robot', 13)}</div><div class="am-bubble">${window.AI ? window.AI.render(m.text) : esc(m.text)}</div></div>`).join('')
+        : `<div class="ai-msg bot${m.pending ? ' pending' : ''}"><div class="am-avatar">${icon('robot', 13)}</div><div class="am-bubble">${m.pending ? `<span class="ai-think"><i></i><i></i><i></i></span> 正在思考…` : (window.AI ? window.AI.render(m.text) : esc(m.text))}</div></div>`).join('')
     : `<div class="ai-welcome"><div class="ai-hero-ico">${icon('robot', 22)}</div><b>关于「${esc(name)}」，随便问我</b>
-        <p>我会结合这一项的实测大小和说明详细回答。全程本地，不联网。</p></div>`;
+        <p>${remote ? `已接入大模型「${esc(S.aiCfg.model)}」：每次都会把这一项的真实数据交给模型推理后回答。` : '本地规则速答：识别你的问题意图，再结合这一项的真实扫描数据与内置说明即时生成——不是预存固定答案，每一项回答都不同。'}</p></div>`;
   body.innerHTML = `<div class="ai-wrap">
     <div class="ai-ctx">正在讨论：<b>${esc(name)}</b><span class="tiny">${esc(itemPaths(it)[0] || '')}</span></div>
     <div class="ai-msgs" id="aiMsgs">${msgs}</div>
@@ -296,21 +301,39 @@ function renderAI() {
       <input id="aiInput" type="text" placeholder="问点什么，比如：这个能删吗？" autocomplete="off">
       <button class="btn primary" id="aiSend">${icon('paper-plane-right', 13)}发送</button>
     </div>
-    <div class="ai-foot">本地智能问答 · 仅依据本机数据与内置说明，不联网</div>
+    <button class="ai-foot ${remote ? 'remote' : ''}" id="aiModelBtn">${remote ? `大模型深度思考 · ${esc(S.aiCfg.model)} · 点击设置` : '本地规则速答（未接大模型）· 点击接入 DeepSeek 等'}</button>
   </div>`;
   const ms = $('#aiMsgs'); if (ms) ms.scrollTop = ms.scrollHeight;
 }
-function aiAsk(q) {
+async function aiAsk(q) {
   const it = activeItem();
   if (!it) { toast('请先点左侧选中一项', true); return; }
-  if (!q || !q.trim()) return;
-  S.aiChat.push({ role: 'user', text: q.trim() });
+  q = String(q || '').trim();
+  if (!q) return;
+  if (S.aiPending) { toast('上一个问题还在思考中，稍等一下'); return; }
+  S.aiChat.push({ role: 'user', text: q });
   const detail = S.details.get(itemPaths(it)[0]);
-  let ans;
-  try { ans = window.AI.answer(q, it, detail); }
-  catch (e) { ans = '回答出错了：' + e.message; }
-  S.aiChat.push({ role: 'bot', text: ans });
+  if (!aiRemoteOn()) {
+    let ans;
+    try { ans = window.AI.answer(q, it, detail); }
+    catch (e) { ans = '回答出错了：' + e.message; }
+    S.aiChat.push({ role: 'bot', text: ans });
+    renderAI();
+    const inp = $('#aiInput'); if (inp) inp.focus();
+    return;
+  }
+  S.aiPending = true;
+  S.aiChat.push({ role: 'bot', text: '', pending: true });
   renderAI();
+  try {
+    const r = await window.Engine.aiChat({ question: q, system: window.AI.context(it, detail) });
+    S.aiChat[S.aiChat.length - 1] = { role: 'bot', text: r.text || '（模型没有返回内容）' };
+  } catch (e) {
+    let local = '';
+    try { local = window.AI.answer(q, it, detail); } catch {}
+    S.aiChat[S.aiChat.length - 1] = { role: 'bot', text: `**大模型调用失败**：${e.message}\n\n下面先用本地规则速答给你参考：\n\n${local}` };
+  } finally { S.aiPending = false; renderAI(); }
+  const inp = $('#aiInput'); if (inp) inp.focus();
 }
 function switchDPTab(tab) {
   S.aiTab = tab;
@@ -353,8 +376,24 @@ function updateSel() {
   $('#btnStage').disabled = S.sel.size === 0;
 }
 
+function renderAiCfgModal() {
+  const c = S.aiCfg || {};
+  $('#aiBase').value = c.baseUrl || '';
+  $('#aiModel').value = c.model || '';
+  $('#aiKey').value = '';
+  $('#aiKey').placeholder = c.hasKey ? ('已保存（尾号 ' + (c.keyTail || '****') + '），留空表示不改') : 'sk-...（不填则继续用本地规则速答）';
+  $('#aiEnabled').checked = c.enabled !== false;
+}
+
 document.addEventListener('click', async e => {
   const t = e.target;
+  // AI 模型设置
+  if (t.closest('#aiModelBtn')) {
+    renderAiCfgModal(); $('#aiModal').hidden = false;
+    setTimeout(() => { const el = (S.aiCfg && S.aiCfg.hasKey) ? $('#aiModel') : $('#aiKey'); if (el) el.focus(); }, 40);
+    return;
+  }
+  if (t.closest('[data-close-ai]')) { $('#aiModal').hidden = true; return; }
   // 详情面板 tab 切换
   const tab = t.closest('.dp-tab'); if (tab) { switchDPTab(tab.dataset.tab); return; }
   // AI 引导条 / 快捷问题 / 发送
@@ -656,8 +695,31 @@ $('#btnAbout').addEventListener('click', () => {
     · 清单是人工核实过的真实路径，不是关键词乱猜。<br>
     · 红色「别手删」项不提供勾选，只给正确的系统命令。</p>
     <h3>隐私</h3>
-    <p>完全本地运行，不联网、不上传、不埋点。卸载：直接删除程序文件夹即可。</p>`;
+    <p>默认完全本地运行，不联网、不上传、不埋点。只有你在「AI 模型设置」里填入自己的大模型 Key 并启用后，提问时才会把当前选中项的路径/大小/说明发给所填接口；本地规则速答始终离线。卸载：直接删除程序文件夹即可。</p>`;
   $('#aboutModal').hidden = false;
+});
+
+$('#aiCfgSave').addEventListener('click', async () => {
+  const payload = {
+    baseUrl: $('#aiBase').value.trim(), model: $('#aiModel').value.trim(),
+    apiKey: $('#aiKey').value.trim(), enabled: $('#aiEnabled').checked,
+  };
+  try {
+    S.aiCfg = await call('aiSaveConfig', payload);
+    $('#aiModal').hidden = true;
+    toast(S.aiCfg.hasKey ? `已保存：使用 ${S.aiCfg.model} 深度思考` : '已保存：未填写 Key，继续使用本地规则速答');
+    if (S.aiTab === 'ai') renderAI();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+});
+$('#aiCfgClear').addEventListener('click', async () => {
+  try {
+    S.aiCfg = await call('aiSaveConfig', {
+      baseUrl: $('#aiBase').value.trim(), model: $('#aiModel').value.trim(),
+      clearKey: true, enabled: $('#aiEnabled').checked,
+    });
+    renderAiCfgModal(); toast('已清除 Key，回到本地规则速答');
+    if (S.aiTab === 'ai') renderAI();
+  } catch (e) { toast('清除失败：' + e.message, true); }
 });
 
 boot();

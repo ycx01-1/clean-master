@@ -175,6 +175,37 @@
   </div>
 </footer>
 
+<!-- 大模型设置弹窗 -->
+<div class="modal" id="aiModal" hidden>
+  <div class="modal-mask" data-close-ai></div>
+  <div class="modal-card">
+    <div class="modal-head"><h2>AI 模型设置（深度思考）</h2><button class="x" data-close-ai><span data-ico="x" data-ico-size="15"></span></button></div>
+    <div class="cfg-form">
+      <div class="cfg-row">
+        <label for="aiBase">接口地址（OpenAI 兼容）</label>
+        <input id="aiBase" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+        <span class="cfg-hint">支持 DeepSeek、通义千问兼容模式、Kimi、OpenAI 等任何 OpenAI 兼容接口。地址与 Key 只保存在本机。</span>
+      </div>
+      <div class="cfg-row">
+        <label for="aiModel">模型名称</label>
+        <input id="aiModel" type="text" spellcheck="false" placeholder="deepseek-chat，深度思考填 deepseek-reasoner">
+      </div>
+      <div class="cfg-row">
+        <label for="aiKey">API Key</label>
+        <input id="aiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-...">
+        <span class="cfg-hint" id="aiKeyHint">留空表示不修改已保存的 Key。</span>
+      </div>
+      <label class="cfg-check"><input id="aiEnabled" type="checkbox" checked><span>启用大模型回答（关闭则只用本地规则速答）</span></label>
+      <div class="cfg-actions">
+        <button class="btn link" id="aiCfgClear" title="清除已保存的 Key，回到本地速答">清除 Key</button>
+        <span class="grow"></span>
+        <button class="btn" data-close-ai>取消</button>
+        <button class="btn primary" id="aiCfgSave">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 关于弹窗 -->
 <div class="modal" id="aboutModal" hidden>
   <div class="modal-mask" data-close></div>

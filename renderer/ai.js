@@ -167,11 +167,39 @@
     '会不会丢我的数据？', '怎么恢复？', '里面是什么文件？',
   ];
 
+  // 给大模型用的本机上下文（只包含这一项的数据与说明，不含其它隐私）
+  function context(item, detail) {
+    const c = ctx(item, detail);
+    return [
+      '你是 Windows 磁盘清理助手「清理助手 Pro」里的 AI 助手，回答要简洁、直接、可执行，用中文。',
+      '只能依据下面给出的本机实测数据和规则说明回答，不要编造未提供的路径或数字。',
+      '如果风险是「别直接删」，必须明确劝阻手动删除，并给出正确命令或设置路径。',
+      '',
+      '【当前选中的清理项】',
+      `名称：${c.name}`,
+      `分类：${c.cat || '未知'}`,
+      `路径：${c.path || '未知'}`,
+      `风险：${c.riskLabel}`,
+      `说明占用：${c.size}${c.files ? '，' + c.files + ' 个文件' : ''}`,
+      c.measured ? `实测大小：${c.measured}` : '',
+      c.newest ? `最近修改：${c.newest}` : '',
+      c.extText ? `主要文件类型：${c.extText}` : '',
+      `是什么：${c.what || '（无）'}`,
+      `为什么占空间：${c.why || '（无）'}`,
+      `删了会怎样：${c.del || '（无）'}`,
+      `怎么恢复：${c.restore || '（无）'}`,
+      c.cmd ? `正确处理命令：${c.cmd}` : '',
+      c.cmdNote ? `命令说明：${c.cmdNote}` : '',
+      '',
+      '请用 3~6 句简短段落回答，不要用 Markdown 表格。',
+    ].filter(Boolean).join('\n');
+  }
+
   // 把轻量标记转成 HTML：**加粗** + 换行
   function render(text) {
     const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     return esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
   }
 
-  window.AI = { answer, detect, render, quick: QUICK };
+  window.AI = { answer, detect, render, quick: QUICK, context };
 })();

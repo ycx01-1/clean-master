@@ -53,7 +53,74 @@ if (!gotLock) {
 function reply(event, id, ok, data) {
   event.reply('engine:result', { id, ok, data });
 }
+// ---------- AI：可选接入 OpenAI 兼容大模型（DeepSeek / Kimi / 通义 等） ----------
+const AI_FILE = path.join(engine.dataDir, 'ai-config.json');
+function aiLoad() {
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(AI_FILE, 'utf8')); } catch {}
+  const envKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || '';
+  return {
+    baseUrl: c.baseUrl || process.env.AI_BASE_URL || 'https://api.deepseek.com/v1',
+    model: c.model || process.env.AI_MODEL || 'deepseek-chat',
+    apiKey: c.apiKey || envKey || '',
+    enabled: c.enabled !== false,
+  };
+}
+function aiPublic() {
+  const c = aiLoad();
+  return { baseUrl: c.baseUrl, model: c.model, enabled: c.enabled, hasKey: !!c.apiKey, keyTail: c.apiKey ? c.apiKey.slice(-4) : '' };
+}
+function aiSave(p) {
+  let raw = {};
+  try { raw = JSON.parse(fs.readFileSync(AI_FILE, 'utf8')); } catch {}
+  const cur = aiLoad();
+  const next = {
+    baseUrl: String(p.baseUrl || cur.baseUrl || '').trim(),
+    model: String(p.model || cur.model || '').trim(),
+    enabled: p.enabled !== false,
+  };
+  const key = p.clearKey ? '' : ((p.apiKey && String(p.apiKey).trim()) || raw.apiKey || '');
+  if (key) next.apiKey = key;
+  fs.mkdirSync(engine.dataDir, { recursive: true });
+  fs.writeFileSync(AI_FILE, JSON.stringify(next, null, 2));
+  return aiPublic();
+}
+async function aiChat(p) {
+  const c = aiLoad();
+  if (!c.apiKey) throw new Error('还没有配置大模型 API Key，请点底部「模型设置」填写');
+  const base = String(c.baseUrl || '').replace(/\/+$/, '');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.apiKey },
+      body: JSON.stringify({
+        model: c.model, temperature: 0.2, stream: false,
+        messages: [
+          { role: 'system', content: p.system || '你是一个 Windows 磁盘清理助手，用中文简洁准确地回答。' },
+          { role: 'user', content: p.question || '' },
+        ],
+      }),
+      signal: ctrl.signal,
+    });
+    const txt = await res.text();
+    let j = null; try { j = JSON.parse(txt); } catch {}
+    if (!res.ok) throw new Error((j && j.error && (j.error.message || j.error)) || `接口返回 HTTP ${res.status}：${txt.slice(0, 160)}`);
+    const msg = j && j.choices && j.choices[0] && j.choices[0].message;
+    const content = (msg && (msg.content || msg.reasoning_content)) || '';
+    if (!content) throw new Error('模型返回为空');
+    return { ok: true, text: String(content).trim(), model: c.model };
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('模型响应超时（60 秒），请检查网络或接口地址');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
 const handlers = {
+  'aiConfig': async () => aiPublic(),
+  'aiSaveConfig': async (p) => aiSave(p || {}),
+  'aiChat': async (p) => aiChat(p || {}),
   'env': async () => engine.env(),
   'rules': async (p) => {
     const list = engine.rulesFor(p.drive);
