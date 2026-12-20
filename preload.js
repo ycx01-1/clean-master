@@ -11,14 +11,14 @@ ipcRenderer.on('engine:result', (e, { id, ok, data }) => {
   ok ? p.resolve(data) : p.reject(new Error(data && data.error ? data.error : '调用失败'));
 });
 
-function call(method, params) {
+function call(method, params, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const id = 'c' + (++seq);
     pending.set(id, { resolve, reject });
     ipcRenderer.send('engine:call', { id, method, params });
     setTimeout(() => {
       if (pending.has(id)) { pending.delete(id); reject(new Error('调用超时')); }
-    }, 120000);
+    }, timeoutMs);
   });
 }
 
@@ -29,6 +29,9 @@ contextBridge.exposeInMainWorld('Engine', {
   detail: (path) => call('detail', { path }),
   discover: (drive, min) => call('discover', { drive, min }),
   bigFiles: (drive, min) => call('bigFiles', { drive, min }),
+  duplicates: (drive, min) => call('duplicates', { drive, min }, 420000),
+  onDupProgress: (cb) => { ipcRenderer.removeAllListeners('dup:progress'); ipcRenderer.on('dup:progress', (e, d) => cb(d)); },
+  clearCache: () => call('clearCache'),
   stage: (paths) => call('stage', { paths }),
   staging: () => call('staging'),
   restore: (ids) => call('restore', { ids }),
@@ -39,4 +42,6 @@ contextBridge.exposeInMainWorld('Engine', {
   aiConfig: () => call('aiConfig'),
   aiSaveConfig: (cfg) => call('aiSaveConfig', cfg),
   aiChat: (payload) => call('aiChat', payload),
+  aiAnswer: (payload) => call('aiAnswer', payload),
+  syncItems: (payload) => call('syncItems', payload),
 });

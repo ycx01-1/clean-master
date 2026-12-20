@@ -443,6 +443,54 @@ code{font:11.5px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace}
 .cfg-actions .btn.link{background:none;border:0;color:var(--muted);padding:0 4px;height:auto;font-size:11.5px}
 .cfg-actions .btn.link:hover{color:var(--bad);background:none}
 
+/* 回答模式分段控件 */
+.cfg-sec{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:650;color:var(--ink);letter-spacing:.04em;margin-top:2px;padding-top:12px;border-top:1px solid var(--line-2)}
+.cfg-sec:first-child{margin-top:0;padding-top:0;border-top:0}
+.cfg-sec .ico{color:var(--accent)}
+.seg{display:inline-flex;align-self:flex-start;gap:2px;padding:2px;background:var(--panel-2);border:1px solid var(--line);border-radius:9px}
+.seg-btn{border:0;background:none;font:11.5px inherit;color:var(--ink-2);padding:5px 11px;border-radius:7px;cursor:pointer;transition:background .12s var(--ease),color .12s var(--ease),box-shadow .12s var(--ease)}
+.seg-btn:hover{color:var(--ink)}
+.seg-btn.on{background:var(--panel);color:var(--accent-ink);font-weight:600;box-shadow:0 1px 2px oklch(0.3 0.02 260 / 12%)}
+.seg-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+/* 本地开放接口 */
+.cfg-switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.srv-status{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);white-space:nowrap}
+.srv-status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.srv-status.on{color:var(--ok)}
+.srv-status.err{color:var(--bad)}
+.cfg-inline{display:flex;align-items:center;gap:6px}
+.cfg-inline-lbl{flex:none;width:56px;font-size:11.5px;color:var(--muted)}
+.cfg-row .cfg-inline input[type=text]{
+  flex:1;min-width:0;height:30px;padding:0 9px;font-size:11.5px;
+  font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+.cfg-row .cfg-inline input.port{flex:none;width:88px}
+.cfg-row .cfg-inline .cfg-hint{flex:none;font-size:10.5px;margin-left:2px}
+.btn.sm{height:28px;padding:0 8px;font-size:11px;border-radius:7px;gap:4px}
+.btn.sm .ico{width:12px;height:12px}
+.cfg-more summary{cursor:pointer;font-size:11px;color:var(--muted);line-height:1.7;user-select:none}
+.cfg-more summary:hover{color:var(--accent-ink)}
+.cfg-more summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.cfg-more pre{
+  margin:6px 0 0;padding:9px 11px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:8px;
+  font:10.5px/1.65 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ink-2);
+  white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:150px;
+}
+/* AI 消息来源标签与协同回答 */
+.ai-src-row{display:flex;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap}
+.ai-src{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:600;line-height:1;padding:3px 6px;border-radius:99px;letter-spacing:.02em}
+.ai-src .ico{width:11px;height:11px}
+.ai-src.local{background:oklch(0.93 0.005 85);color:var(--ink-2)}
+.ai-src.hybrid{background:var(--accent-soft);color:var(--accent-ink)}
+.ai-src.remote{background:var(--ok-soft);color:var(--ok)}
+.ai-src-note{font-size:10px;color:var(--muted)}
+.ai-part.model{color:var(--ink)}
+.ai-sep{height:1px;background:var(--line);margin:8px 0}
+.ai-warn{display:inline-flex;align-items:flex-start;gap:5px;color:var(--bad);font-size:11.5px;line-height:1.65}
+.ai-warn .ico{flex:none;margin-top:3px}
+.ai-wait{color:var(--muted)}
+.ai-foot .ico{vertical-align:-2px;margin-right:2px}
+
 /* ============ 重复文件 ============ */
 .dup-summary{flex:none;margin-bottom:12px}
 .ds-card{

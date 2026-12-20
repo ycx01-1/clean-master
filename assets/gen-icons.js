@@ -12,6 +12,7 @@ const NAMES = [
   'trend-up', 'arrow-u-up-left', 'puzzle-piece', 'wrench',
   'x', 'caret-right', 'sparkle', 'file', 'prohibit', 'paper-plane-right',
   'arrow-right', 'info', 'shield-check',
+  'key', 'cpu', 'plug', 'globe', 'brain', 'terminal', 'code', 'swap', 'chat',
 ];
 
 function inner(svg) {

@@ -16,7 +16,11 @@ const S = {
   dupSel: new Set(),
   sel: new Map(), details: new Map(), filter: '', activeId: null, catFilter: null,
   aiTab: 'doc', aiChat: [], aiItemId: null,
-  aiCfg: { baseUrl: '', model: '', hasKey: false, enabled: true, keyTail: '' }, aiPending: false,
+  aiCfg: {
+    baseUrl: '', model: '', hasKey: false, mode: 'hybrid', keyTail: '',
+    server: { enabled: true, port: 17890, running: false, url: 'http://127.0.0.1:17890', key: '', error: '' },
+  },
+  aiPending: false, aiGlobalChat: [], aiGlobalPending: false,
 };
 
 /* ---------- 工具 ---------- */
@@ -28,6 +32,8 @@ function fmt(n) {
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const basename = p => String(p || '').split('\\').filter(Boolean).pop() || p;
+// 按钮切文字时保留图标（Phosphor 图标由 icon() 生成，不能直接改 textContent）
+function setBtnLabel(btn, ico, text) { btn.innerHTML = icon(ico, 15) + esc(text); }
 
 let toastTimer;
 function toast(msg, err) {
@@ -69,11 +75,21 @@ let scanToken = 0; // 防止重复扫描竞态
 async function scan(drive, force = false) {
   const myToken = ++scanToken;
   S.drive = drive; S.items = []; S.found = []; S.details.clear(); S.sel.clear(); S.activeId = null;
+  S.aiGlobalChat = []; S.aiGlobalPending = false;
+  try { window.Engine.syncItems({ drive, items: [] }); } catch {}
   renderDrives(); renderCatSummary(); renderList(); updateSel(); renderDetailEmpty();
   $('#scanProgress').hidden = false; $('#spFill').style.width = '2%';
   let rules;
   try { rules = await call('rules', drive); } catch { $('#scanProgress').hidden = true; return; }
-  if (force) { try { await call('clearCache'); } catch {} }
+  if (!rules.length) {
+    $('#scanProgress').hidden = true;
+    $('#cleanEmpty').hidden = false;
+    $('#cleanEmpty').innerHTML = `<p>${esc(drive)}: 盘没有内置清理规则（规则库目前覆盖 C 盘与 D 盘）。</p><p class="tiny">请切到 C 盘，或用左侧「大文件 / 自动发现 / 重复文件」查看这个盘。</p>`;
+    toast(`${drive}: 盘没有内置清理规则，已切回可用盘`, true);
+    return;
+  }
+  $('#cleanEmpty').innerHTML = '<p>点右上「重新扫描」开始。</p>';
+  if (force) { try { await window.Engine.clearCache(); } catch {} }
   const t0 = Date.now();
   let done = 0;
   const CONC = 6; // 并发 worker 数：兼顾提速与磁盘 I/O
@@ -99,6 +115,8 @@ async function scan(drive, force = false) {
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
   const gone = S.items.filter(x => x.missing).length;
   const cachedN = S.items.filter(x => x.cached).length;
+  // 把扫描结果快照同步给主进程：本地开放接口（/v1/items、/v1/ask）与整体问答都读它
+  try { await window.Engine.syncItems({ drive, items: S.items }); } catch {}
   toast(`扫描完成（${sec}秒）：${S.items.length - gone} 项可查看` +
     (gone ? `（${gone} 项本机不存在，已隐藏）` : '') +
     (cachedN > 0 ? ` · ${cachedN} 项用缓存秒出，点「重新扫描」可强制刷新` : ''));
@@ -270,29 +288,95 @@ function renderDetail(it) {
 
 /* ---------- AI 问答面板 ---------- */
 function activeItem() { return findItem(S.activeId); }
-function aiRemoteOn() { return !!(S.aiCfg && S.aiCfg.enabled && S.aiCfg.hasKey); }
+// 实际生效的回答模式：local=本地规则；hybrid=本地判定+模型解读；remote=仅大模型。没配模型 Key 时一律走 local
+function aiModeOn() {
+  const c = S.aiCfg || {};
+  if (c.mode === 'local' || !c.hasKey) return 'local';
+  return c.mode === 'remote' ? 'remote' : 'hybrid';
+}
+function aiFootHtml(mode) {
+  const c = S.aiCfg || {};
+  if (mode === 'hybrid') return `<button class="ai-foot remote" id="aiModelBtn">${icon('sparkle', 11)}协同模式：本地判定 + ${esc(c.model || '大模型')} 深度解读 · 点击设置</button>`;
+  if (mode === 'remote') return `<button class="ai-foot remote" id="aiModelBtn">${icon('sparkle', 11)}大模型逐题思考 · ${esc(c.model || '大模型')} · 点击设置</button>`;
+  if (c.mode !== 'local' && !c.hasKey) return `<button class="ai-foot" id="aiModelBtn">本地规则速答（未填模型 Key）· 点击接入 DeepSeek 等</button>`;
+  return `<button class="ai-foot" id="aiModelBtn">本地规则速答（离线 · 不联网）· 点击设置 / 接入大模型</button>`;
+}
+function aiSrcBadge(src) {
+  if (src === 'hybrid') return `<span class="ai-src hybrid">${icon('sparkle', 11)}协同</span>`;
+  if (src === 'remote') return `<span class="ai-src remote">${icon('sparkle', 11)}大模型</span>`;
+  return `<span class="ai-src local">${icon('cpu', 11)}本地规则</span>`;
+}
+function renderAiMsg(m) {
+  if (m.role === 'user') return `<div class="ai-msg user"><div class="am-bubble">${esc(m.text)}</div></div>`;
+  const fmt = t => (window.AI ? window.AI.render(t || '') : esc(t || ''));
+  const src = m.source || 'local';
+  if (src === 'hybrid') {
+    let modelHtml;
+    if (m.pending) modelHtml = `<span class="ai-think"><i></i><i></i><i></i></span> <span class="ai-wait">${esc(S.aiCfg.model || '模型')} 正在基于本地判定做深度解读…</span>`;
+    else if (m.error) modelHtml = `<span class="ai-warn">${icon('warning', 12)}<span><b>模型解读暂不可用</b>：${esc(m.error)}<br>上面的本地判定仍然有效；可在底部「点击设置」检查接口地址、Key 或网络。</span></span>`;
+    else modelHtml = fmt(m.text);
+    return `<div class="ai-msg bot${m.pending ? ' pending' : ''}"><div class="am-avatar">${icon('robot', 13)}</div><div class="am-bubble">
+      <div class="ai-src-row">${aiSrcBadge('hybrid')}<span class="ai-src-note">本地判定（即时） + ${esc(S.aiCfg.model || '大模型')} 深度解读</span></div>
+      <div class="ai-part local">${fmt(m.local)}</div>
+      <div class="ai-sep"></div>
+      <div class="ai-part model">${modelHtml}</div>
+    </div></div>`;
+  }
+  const body = m.pending
+    ? `<div class="ai-src-row">${aiSrcBadge('remote')}<span class="ai-src-note">${esc(S.aiCfg.model || '大模型')} 正在思考…</span></div><span class="ai-think"><i></i><i></i><i></i></span> <span class="ai-wait">已把这一项的真实数据交给模型推理，通常需要几秒</span>`
+    : `<div class="ai-src-row">${aiSrcBadge(src)}${src === 'remote' ? `<span class="ai-src-note">${esc(S.aiCfg.model || '大模型')} 深度思考</span>` : '<span class="ai-src-note">离线规则识别，不联网</span>'}</div>${fmt(m.text)}`;
+  return `<div class="ai-msg bot${m.pending ? ' pending' : ''}"><div class="am-avatar">${icon('robot', 13)}</div><div class="am-bubble">${body}</div></div>`;
+}
+function focusAiInput() { const inp = $('#aiInput'); if (inp) inp.focus(); }
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; }
+  catch {
+    try {
+      const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch { return false; }
+  }
+}
 function renderAI() {
   const it = activeItem();
   const body = $('#dpBody');
-  const remote = aiRemoteOn();
+  const mode = aiModeOn();
+  const c = S.aiCfg || {};
   if (!it) {
+    const chips = window.AI ? window.AI.quickGlobal : [];
+    const chipHtml = chips.map(q => `<button class="ai-chip" data-ai-q="${esc(q)}">${esc(q)}</button>`).join('');
+    const msgs = S.aiGlobalChat.length
+      ? S.aiGlobalChat.map(renderAiMsg).join('')
+      : `<div class="ai-welcome"><div class="ai-hero-ico">${icon('robot', 22)}</div><b>清理助手 AI</b>
+          <p>没选中具体条目时，我可以回答整盘的情况：总共能释放多少、哪些能放心删、哪项最占空间。想逐项追问，就点左侧任意一项。</p></div>`;
+    const ctxLine = S.items.length
+      ? `正在讨论：<b>${esc(S.drive)}: 盘 · 整盘扫描结果</b><span class="tiny">共 ${S.items.filter(x => !x.missing).length} 项${mode === 'hybrid' ? ' · 协同模式' : mode === 'remote' ? ' · 大模型模式' : ' · 本地规则'}，也可以直接输入任何清理问题</span>`
+      : `正在讨论：<b>还没有扫描结果</b><span class="tiny">请先等扫描完成，或者点左侧任意一项单独问我</span>`;
     body.innerHTML = `<div class="ai-wrap">
-      <div class="ai-hero"><div class="ai-hero-ico">${icon('robot', 22)}</div><b>清理助手 AI</b>
-        <p>先点左侧任意一项，我就能结合它的真实数据回答你的问题。${remote ? `已接入大模型「${esc(S.aiCfg.model)}」，会真正推理后回答。` : '当前是本地规则速答：用这一项的真实扫描数据和内置说明即时生成，不联网。'}</p></div>
-      <div class="ai-hint">例如：这个能删吗？为什么占这么大？删了会怎样？会不会丢我的文件？</div>
-      <button class="ai-foot ${remote ? 'remote' : ''}" id="aiModelBtn">${remote ? `大模型深度思考 · ${esc(S.aiCfg.model)} · 点击设置` : '本地规则速答（未接大模型）· 点击接入 DeepSeek 等'}</button>
+      <div class="ai-ctx">${ctxLine}</div>
+      <div class="ai-msgs" id="aiMsgs">${msgs}</div>
+      <div class="ai-chips">${chipHtml}</div>
+      <div class="ai-input-row">
+        <input id="aiInput" type="text" placeholder="问整体情况，比如：总共能释放多少空间？" autocomplete="off">
+        <button class="btn primary" id="aiSend">${icon('paper-plane-right', 13)}发送</button>
+      </div>
+      ${aiFootHtml(mode)}
     </div>`;
+    const ms = $('#aiMsgs'); if (ms) ms.scrollTop = ms.scrollHeight;
     return;
   }
   const name = it.name || '';
   const chips = window.AI ? window.AI.quick : [];
   const chipHtml = chips.map(q => `<button class="ai-chip" data-ai-q="${esc(q)}">${esc(q)}</button>`).join('');
+  const intro = mode === 'hybrid'
+    ? `协同模式：本地规则先给出判定（即时），再由「${esc(c.model || '大模型')}」在这套结论框架内做深度解读。`
+    : mode === 'remote'
+      ? `已接入大模型「${esc(c.model || '大模型')}」：每次都会把这一项的真实数据交给模型推理后回答。`
+      : (c.mode !== 'local' && !c.hasKey ? '本地规则速答（还没填模型 Key）：识别你的问题意图，再结合这一项的真实扫描数据与内置说明即时生成。' : '本地规则速答：识别你的问题意图，再结合这一项的真实扫描数据与内置说明即时生成——不是预存固定答案，每一项回答都不同。');
   const msgs = S.aiChat.length
-    ? S.aiChat.map(m => m.role === 'user'
-        ? `<div class="ai-msg user"><div class="am-bubble">${esc(m.text)}</div></div>`
-        : `<div class="ai-msg bot${m.pending ? ' pending' : ''}"><div class="am-avatar">${icon('robot', 13)}</div><div class="am-bubble">${m.pending ? `<span class="ai-think"><i></i><i></i><i></i></span> 正在思考…` : (window.AI ? window.AI.render(m.text) : esc(m.text))}</div></div>`).join('')
+    ? S.aiChat.map(renderAiMsg).join('')
     : `<div class="ai-welcome"><div class="ai-hero-ico">${icon('robot', 22)}</div><b>关于「${esc(name)}」，随便问我</b>
-        <p>${remote ? `已接入大模型「${esc(S.aiCfg.model)}」：每次都会把这一项的真实数据交给模型推理后回答。` : '本地规则速答：识别你的问题意图，再结合这一项的真实扫描数据与内置说明即时生成——不是预存固定答案，每一项回答都不同。'}</p></div>`;
+        <p>${intro}</p></div>`;
   body.innerHTML = `<div class="ai-wrap">
     <div class="ai-ctx">正在讨论：<b>${esc(name)}</b><span class="tiny">${esc(itemPaths(it)[0] || '')}</span></div>
     <div class="ai-msgs" id="aiMsgs">${msgs}</div>
@@ -301,39 +385,88 @@ function renderAI() {
       <input id="aiInput" type="text" placeholder="问点什么，比如：这个能删吗？" autocomplete="off">
       <button class="btn primary" id="aiSend">${icon('paper-plane-right', 13)}发送</button>
     </div>
-    <button class="ai-foot ${remote ? 'remote' : ''}" id="aiModelBtn">${remote ? `大模型深度思考 · ${esc(S.aiCfg.model)} · 点击设置` : '本地规则速答（未接大模型）· 点击接入 DeepSeek 等'}</button>
+    ${aiFootHtml(mode)}
   </div>`;
   const ms = $('#aiMsgs'); if (ms) ms.scrollTop = ms.scrollHeight;
 }
 async function aiAsk(q) {
   const it = activeItem();
-  if (!it) { toast('请先点左侧选中一项', true); return; }
+  if (!it) return aiAskGlobal(q);
   q = String(q || '').trim();
   if (!q) return;
   if (S.aiPending) { toast('上一个问题还在思考中，稍等一下'); return; }
   S.aiChat.push({ role: 'user', text: q });
   const detail = S.details.get(itemPaths(it)[0]);
-  if (!aiRemoteOn()) {
-    let ans;
-    try { ans = window.AI.answer(q, it, detail); }
-    catch (e) { ans = '回答出错了：' + e.message; }
-    S.aiChat.push({ role: 'bot', text: ans });
-    renderAI();
-    const inp = $('#aiInput'); if (inp) inp.focus();
+  let localAns = '';
+  try { localAns = window.AI.answer(q, it, detail); }
+  catch (e) { localAns = '本地规则计算出错：' + e.message; }
+  const mode = aiModeOn();
+  if (mode === 'local') {
+    S.aiChat.push({ role: 'bot', source: 'local', text: localAns });
+    renderAI(); focusAiInput();
     return;
   }
   S.aiPending = true;
-  S.aiChat.push({ role: 'bot', text: '', pending: true });
+  if (mode === 'hybrid') {
+    // 协同：本地判定立刻出现，模型在同一结论框架内补充解读
+    S.aiChat.push({ role: 'bot', source: 'hybrid', local: localAns, text: '', pending: true });
+    renderAI();
+    try {
+      const r = await window.Engine.aiChat({ question: q, system: window.AI.context(it, detail, localAns) });
+      S.aiChat[S.aiChat.length - 1] = { role: 'bot', source: 'hybrid', local: localAns, text: r.text || '（模型没有返回内容）' };
+    } catch (e) {
+      S.aiChat[S.aiChat.length - 1] = { role: 'bot', source: 'hybrid', local: localAns, text: '', error: (e && e.message) || '调用失败' };
+    }
+  } else {
+    S.aiChat.push({ role: 'bot', source: 'remote', text: '', pending: true });
+    renderAI();
+    try {
+      const r = await window.Engine.aiChat({ question: q, system: window.AI.context(it, detail) });
+      S.aiChat[S.aiChat.length - 1] = { role: 'bot', source: 'remote', text: r.text || '（模型没有返回内容）' };
+    } catch (e) {
+      S.aiChat[S.aiChat.length - 1] = { role: 'bot', source: 'local', text: `**大模型调用失败**：${e.message}\n\n下面先用本地规则速答给你参考：\n\n${localAns}` };
+    }
+  }
+  S.aiPending = false; renderAI(); focusAiInput();
+}
+
+// 整体问答：没选中具体条目时，针对整盘扫描结果回答（本地规则同样支持；协同/大模型走主进程统一入口）
+async function aiAskGlobal(q) {
+  q = String(q || '').trim();
+  if (!q) return;
+  if (S.aiGlobalPending) { toast('上一个问题还在回答中，稍等一下'); return; }
+  S.aiGlobalChat.push({ role: 'user', text: q });
+  let localAns = '';
+  try { localAns = window.AI.answerGlobal(q, S.items, S.drive); }
+  catch (e) { localAns = '本地规则计算出错：' + e.message; }
+  const mode = aiModeOn();
+  if (mode === 'local') {
+    S.aiGlobalChat.push({ role: 'bot', source: 'local', text: localAns });
+    renderAI(); focusAiInput();
+    return;
+  }
+  S.aiGlobalPending = true;
+  S.aiGlobalChat.push(mode === 'hybrid'
+    ? { role: 'bot', source: 'hybrid', local: localAns, text: '', pending: true }
+    : { role: 'bot', source: 'remote', text: '', pending: true });
   renderAI();
   try {
-    const r = await window.Engine.aiChat({ question: q, system: window.AI.context(it, detail) });
-    S.aiChat[S.aiChat.length - 1] = { role: 'bot', text: r.text || '（模型没有返回内容）' };
+    const r = await window.Engine.aiAnswer({ question: q, mode });
+    if (mode === 'hybrid') {
+      if (r.engine === 'hybrid') S.aiGlobalChat[S.aiGlobalChat.length - 1] = { role: 'bot', source: 'hybrid', local: localAns, text: r.answer || '' };
+      else if (r.fallback) S.aiGlobalChat[S.aiGlobalChat.length - 1] = { role: 'bot', source: 'hybrid', local: localAns, text: '', error: r.fallback };
+      else S.aiGlobalChat[S.aiGlobalChat.length - 1] = { role: 'bot', source: 'local', text: localAns };
+    } else if (r.engine === 'remote') {
+      S.aiGlobalChat[S.aiGlobalChat.length - 1] = { role: 'bot', source: 'remote', text: r.answer || '' };
+    } else {
+      S.aiGlobalChat[S.aiGlobalChat.length - 1] = { role: 'bot', source: 'local', text: `**大模型调用失败**：${r.fallback || '未配置模型 Key'}\n\n下面先用本地规则速答给你参考：\n\n${localAns}` };
+    }
   } catch (e) {
-    let local = '';
-    try { local = window.AI.answer(q, it, detail); } catch {}
-    S.aiChat[S.aiChat.length - 1] = { role: 'bot', text: `**大模型调用失败**：${e.message}\n\n下面先用本地规则速答给你参考：\n\n${local}` };
-  } finally { S.aiPending = false; renderAI(); }
-  const inp = $('#aiInput'); if (inp) inp.focus();
+    S.aiGlobalChat[S.aiGlobalChat.length - 1] = mode === 'hybrid'
+      ? { role: 'bot', source: 'hybrid', local: localAns, text: '', error: (e && e.message) || '调用失败' }
+      : { role: 'bot', source: 'local', text: `**大模型调用失败**：${e.message}\n\n下面先用本地规则速答给你参考：\n\n${localAns}` };
+  }
+  S.aiGlobalPending = false; renderAI(); focusAiInput();
 }
 function switchDPTab(tab) {
   S.aiTab = tab;
@@ -376,24 +509,109 @@ function updateSel() {
   $('#btnStage').disabled = S.sel.size === 0;
 }
 
+const AI_MODE_HINT = {
+  local: '只用本地规则速答：离线、毫秒级，结合实测数据与内置说明生成，不调用任何模型。',
+  hybrid: '协同（推荐）：本地规则先给出判定结论（风险、能不能删、处理命令），大模型只在这个结论框架内补充原因、影响和更细的操作建议；本地判定会立即显示。',
+  remote: '仅大模型：每次都把这一项的真实数据直接交给大模型自由回答，更发散，但不如协同模式稳。',
+};
+function aiModeHintText(mode) {
+  const hasKey = !!(S.aiCfg && S.aiCfg.hasKey);
+  return AI_MODE_HINT[mode] + (hasKey ? '' : ' 目前还没填模型 Key，协同/仅大模型模式会自动回退本地规则。');
+}
 function renderAiCfgModal() {
   const c = S.aiCfg || {};
+  const srv = c.server || {};
   $('#aiBase').value = c.baseUrl || '';
   $('#aiModel').value = c.model || '';
   $('#aiKey').value = '';
-  $('#aiKey').placeholder = c.hasKey ? ('已保存（尾号 ' + (c.keyTail || '****') + '），留空表示不改') : 'sk-...（不填则继续用本地规则速答）';
-  $('#aiEnabled').checked = c.enabled !== false;
+  $('#aiKey').placeholder = c.hasKey ? ('已保存（尾号 ' + (c.keyTail || '****') + '），留空表示不改') : 'sk-...（不填则只用本地规则速答）';
+  // 回答模式
+  const mode = ['local', 'hybrid', 'remote'].includes(c.mode) ? c.mode : 'hybrid';
+  $$('#aiMode .seg-btn').forEach(b => {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  $('#aiModeHint').textContent = aiModeHintText(mode);
+  // 本地开放接口
+  $('#aiSrvEnabled').checked = srv.enabled !== false;
+  $('#aiSrvPort').value = srv.port || 17890;
+  const base = String(srv.url || `http://127.0.0.1:${srv.port || 17890}`).replace(/\/+$/, '');
+  const url = base + '/v1';
+  const key = srv.key || '';
+  $('#aiSrvUrl').value = url;
+  $('#aiSrvKey').value = key || '（保存后生成）';
+  const st = $('#aiSrvStatus');
+  if (srv.enabled === false) { st.className = 'srv-status'; st.textContent = '已关闭'; }
+  else if (srv.running) { st.className = 'srv-status on'; st.textContent = `运行中 · 端口 ${srv.actualPort || srv.port}`; }
+  else { st.className = 'srv-status err'; st.textContent = srv.error ? ('启动失败：' + srv.error) : '未运行'; }
+  const k = key || '<保存后生成的访问 Key>';
+  $('#aiSrvExample').textContent = [
+    '# 1) OpenAI 兼容客户端（Chatbox / Cherry Studio / Cursor / 任意脚本）',
+    `接口地址（Base URL）：${url}`,
+    `API Key：${k}`,
+    '模型名：cleanmaster-pro',
+    '',
+    '# 2) curl 直接问（OpenAI 兼容格式）',
+    `curl ${url}/chat/completions \\`,
+    `  -H "Authorization: Bearer ${k}" -H "Content-Type: application/json" \\`,
+    `  -d '{"model":"cleanmaster-pro","messages":[{"role":"user","content":"微信缓存能删吗？"}]}'`,
+    '',
+    '# 3) 原生接口：列出已扫描项 / 针对指定条目提问',
+    `curl ${url}/items -H "Authorization: Bearer ${k}"`,
+    `curl ${url}/ask -H "Authorization: Bearer ${k}" -H "Content-Type: application/json" \\`,
+    `  -d '{"question":"这个能删吗？","name":"微信缓存"}'`,
+  ].join('\n');
+}
+// 读取设置弹窗当前填写值（保存 / 重置 Key 共用）
+function aiCfgFormValues() {
+  const on = document.querySelector('#aiMode .seg-btn.on');
+  return {
+    baseUrl: $('#aiBase').value.trim(), model: $('#aiModel').value.trim(),
+    apiKey: $('#aiKey').value.trim(), mode: on ? on.dataset.mode : 'hybrid',
+    serverEnabled: $('#aiSrvEnabled').checked,
+    serverPort: Number($('#aiSrvPort').value.trim()) || 17890,
+  };
 }
 
 document.addEventListener('click', async e => {
   const t = e.target;
-  // AI 模型设置
+  // AI 设置弹窗
   if (t.closest('#aiModelBtn')) {
     renderAiCfgModal(); $('#aiModal').hidden = false;
     setTimeout(() => { const el = (S.aiCfg && S.aiCfg.hasKey) ? $('#aiModel') : $('#aiKey'); if (el) el.focus(); }, 40);
     return;
   }
   if (t.closest('[data-close-ai]')) { $('#aiModal').hidden = true; return; }
+  const segEl = t.closest('#aiMode .seg-btn');
+  if (segEl) {
+    const mode = segEl.dataset.mode;
+    $$('#aiMode .seg-btn').forEach(b => {
+      const on = b === segEl;
+      b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    $('#aiModeHint').textContent = aiModeHintText(mode);
+    return;
+  }
+  if (t.closest('#aiSrvCopyUrl')) {
+    const ok = await copyText($('#aiSrvUrl').value);
+    toast(ok ? '已复制接口地址' : '复制失败，请手动选中复制', !ok);
+    return;
+  }
+  if (t.closest('#aiSrvCopyKey')) {
+    const v = (S.aiCfg && S.aiCfg.server && S.aiCfg.server.key) || '';
+    if (!v) { toast('还没有 Key，先点「保存」生成', true); return; }
+    const ok = await copyText(v);
+    toast(ok ? '已复制访问 Key' : '复制失败，请手动选中复制', !ok);
+    return;
+  }
+  if (t.closest('#aiSrvRegen')) {
+    try {
+      S.aiCfg = await call('aiSaveConfig', { ...aiCfgFormValues(), regenerateKey: true });
+      renderAiCfgModal();
+      toast('已重置访问 Key，旧 Key 立即失效');
+    } catch (e) { toast('重置失败：' + e.message, true); }
+    return;
+  }
   // 详情面板 tab 切换
   const tab = t.closest('.dp-tab'); if (tab) { switchDPTab(tab.dataset.tab); return; }
   // AI 引导条 / 快捷问题 / 发送
@@ -516,14 +734,14 @@ document.addEventListener('click', async e => {
 
 /* ---------- 大文件 ---------- */
 $('#btnBigScan').addEventListener('click', async () => {
-  const btn = $('#btnBigScan'); btn.disabled = true; btn.textContent = '扫描中…';
+  const btn = $('#btnBigScan'); btn.disabled = true; setBtnLabel(btn, 'magnifying-glass', '扫描中…');
   $('#bigfileList').innerHTML = '<div class="empty"><p>正在全盘扫描大文件，约 1–2 分钟…</p></div>';
   try {
     const r = await call('bigFiles', S.drive, 100);
     S.bigfiles = r.items || []; renderBigFiles();
     toast(`找到 ${S.bigfiles.length} 个超过 100 MB 的文件`);
   } catch (e) { toast(e.message, true); }
-  finally { btn.disabled = false; btn.textContent = '扫描大文件'; }
+  finally { btn.disabled = false; setBtnLabel(btn, 'magnifying-glass', '扫描大文件'); }
 });
 function renderBigFiles() {
   const box = $('#bigfileList');
@@ -538,7 +756,7 @@ function renderBigFiles() {
 
 /* ---------- 自动发现 ---------- */
 $('#btnDiscover').addEventListener('click', async () => {
-  const btn = $('#btnDiscover'); btn.disabled = true; btn.textContent = '发现中…';
+  const btn = $('#btnDiscover'); btn.disabled = true; setBtnLabel(btn, 'binoculars', '发现中…');
   $('#discoverList').innerHTML = '<div class="empty"><p>正在逐个目录测体积，把大于 400 MB 的找出来…</p></div>';
   try {
     const r = await call('discover', S.drive, 0.4);
@@ -549,7 +767,7 @@ $('#btnDiscover').addEventListener('click', async () => {
         restore: '移入暂存区后随时可还原；彻底删除后不可恢复。' } }));
     renderDiscover(); toast(`发现 ${S.found.length} 个未收录的大目录`);
   } catch (e) { toast(e.message, true); }
-  finally { btn.disabled = false; btn.textContent = '开始发现'; }
+  finally { btn.disabled = false; setBtnLabel(btn, 'binoculars', '开始发现'); }
 });
 function renderDiscover() {
   const box = $('#discoverList');
@@ -570,25 +788,42 @@ document.addEventListener('click', e => {
 });
 
 /* ---------- 重复文件 ---------- */
+function renderDupSummary(note) {
+  const totalWasted = S.dups.reduce((a, g) => a + g.wasted, 0);
+  const el = $('#dupSummary');
+  el.hidden = false;
+  el.innerHTML = `<div class="ds-card"><div><b>${S.dups.length}</b><span>组重复</span></div>
+    <div><b>${S.dups.reduce((a, g) => a + g.copyCount - 1, 0)}</b><span>个多余副本</span></div>
+    <div class="ds-hl"><b>${fmt(totalWasted)}</b><span>可释放</span></div>
+    ${note ? `<div class="ds-note">${esc(note)}</div>` : ''}</div>`;
+  $('#navDupCount').textContent = S.dups.length;
+  return totalWasted;
+}
+
+function dupProgressText(d) {
+  if (!d) return '正在扫描…';
+  if (d.phase === 'walk') return `正在遍历目录… 已发现 ${(d.seen || 0).toLocaleString()} 个文件`;
+  if (d.phase === 'collect') return `正在核对文件大小… ${(d.scanned || 0).toLocaleString()} 个候选文件（≥20MB）`;
+  if (d.phase === 'hash') return `正在校验内容指纹… 已比对 ${(d.hashed || 0).toLocaleString()} 个文件，发现 ${d.groups || 0} 组重复`;
+  return '正在扫描…';
+}
+
 $('#btnDupScan').addEventListener('click', async () => {
-  const btn = $('#btnDupScan'); btn.disabled = true; btn.textContent = '扫描中…';
+  const btn = $('#btnDupScan'); btn.disabled = true; setBtnLabel(btn, 'copy', '扫描中…');
   $('#dupSummary').hidden = true;
-  $('#dupList').innerHTML = '<div class="empty"><p>正在扫描重复文件：先按大小分组，再校验内容哈希…</p><p class="tiny">文件较多时约需 1–3 分钟，请稍候。</p></div>';
+  $('#dupList').innerHTML = '<div class="empty"><p><b id="dupProg">正在遍历目录…</b></p><p class="tiny">先按大小分组，再抽样哈希快筛，最后整文件 SHA256 确认；只比对 ≥20MB 的文件。</p></div>';
   try {
+    try {
+      if (window.Engine.onDupProgress) window.Engine.onDupProgress(d => { const el = $('#dupProg'); if (el) el.textContent = dupProgressText(d); });
+    } catch {}
     const r = await call('duplicates', S.drive, 20);
     S.dups = r.groups || [];
     S.dupSel.clear();
     renderDups();
-    const totalWasted = S.dups.reduce((a, g) => a + g.wasted, 0);
-    $('#dupSummary').hidden = false;
-    $('#dupSummary').innerHTML = `<div class="ds-card"><div><b>${S.dups.length}</b><span>组重复</span></div>
-      <div><b>${S.dups.reduce((a, g) => a + g.copyCount - 1, 0)}</b><span>个多余副本</span></div>
-      <div class="ds-hl"><b>${fmt(totalWasted)}</b><span>可释放</span></div>
-      <div class="ds-note">扫描 ${r.scanned || 0} 个文件 · 耗时 ${r.elapsed || 0} 秒</div></div>`;
-    $('#navDupCount').textContent = S.dups.length;
+    const totalWasted = renderDupSummary(`扫描 ${r.scanned || 0} 个 ≥20MB 文件 · 耗时 ${r.elapsed || 0} 秒` + (r.truncated ? ' · 未扫完（时间上限）' : ''));
     toast(`找到 ${S.dups.length} 组重复文件，可释放 ${fmt(totalWasted)}`);
   } catch (e) { toast(e.message, true); $('#dupList').innerHTML = '<div class="empty"><p>扫描失败：' + esc(e.message) + '</p></div>'; }
-  finally { btn.disabled = false; btn.textContent = '扫描重复文件'; }
+  finally { btn.disabled = false; setBtnLabel(btn, 'copy', '扫描重复文件'); }
 });
 
 function renderDups() {
@@ -655,16 +890,24 @@ $('#btnDupStage').addEventListener('click', async () => {
   const paths = [...S.dupSel];
   if (!paths.length) return;
   if (!confirm(`将 ${paths.length} 个重复副本移入暂存区？\n\n每组原件都会保留，删掉的只是内容完全相同的多余副本。移入暂存区后随时可还原。`)) return;
-  const btn = $('#btnDupStage'); btn.disabled = true; btn.textContent = '移动中…';
+  const btn = $('#btnDupStage'); btn.disabled = true; setBtnLabel(btn, 'trash', '移动中…');
   try {
     const r = await call('stage', paths);
-    const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
+    const moved = new Set(r.results.filter(x => x.ok).map(x => x.path));
+    const ok = moved.size, bad = r.results.filter(x => !x.ok);
     toast(`已移入暂存区 ${ok} 个副本，可释放 ${fmt(r.freed)}` + (bad.length ? `；${bad.length} 项失败` : ''), bad.length > 0);
     S.dupSel.clear();
-    await loadStaging();
-    $('#btnDupScan').click();
+    // 本地剔除已移走的副本，不必重新扫整盘（原实现会再等 1–2 分钟）
+    S.dups = S.dups.map(g => {
+      const copies = g.copies.filter(c => !moved.has(c.path));
+      const extra = Math.max(0, copies.length - 1);
+      return { ...g, copies, copyCount: copies.length, wasted: extra * g.eachSize };
+    }).filter(g => g.copyCount >= 2);
+    renderDups();
+    renderDupSummary(`已移走 ${ok} 个副本（可还原），列表已剔除`);
+    if (ok) await loadStaging();
   } catch (e) { toast(e.message, true); }
-  finally { btn.textContent = '删除选中副本（移入暂存区）'; updateDupBar(); }
+  finally { setBtnLabel(btn, 'trash', '删除选中副本（移入暂存区）'); updateDupBar(); }
 });
 
 /* ---------- 视图切换 ---------- */
@@ -694,30 +937,38 @@ $('#btnAbout').addEventListener('click', () => {
     · 每一项独立勾选，展开后还能只删某个子目录。<br>
     · 清单是人工核实过的真实路径，不是关键词乱猜。<br>
     · 红色「别手删」项不提供勾选，只给正确的系统命令。</p>
+    <h3>AI 怎么工作（本地规则 + 大模型协同）</h3>
+    <p>· <b>本地规则</b>：离线、毫秒级 —— 识别你的问题意图，再结合这一项（或整盘）的真实扫描数据和内置说明生成回答，不联网。<br>
+    · <b>协同（推荐）</b>：本地规则先给出判定结论（风险、能不能删、处理命令），再由你配置的大模型在这个结论框架内补充原因、影响和更细的操作建议，防止模型乱说；本地判定会立即显示。<br>
+    · <b>仅大模型</b>：每次都把数据直接交给模型自由回答。<br>
+    · 没填模型 Key 时自动走本地规则。点 AI 面板底部按钮可切换模式，支持 DeepSeek / Kimi / 通义 / 智谱 / Ollama 等任意 OpenAI 兼容接口。</p>
+    <h3>本地开放接口（给别的程序用）</h3>
+    <p>在「AI 与本地接口设置」里开启后，清理助手会在 <code>127.0.0.1</code>（仅本机）上提供一个带访问 Key 的接口：兼容 OpenAI 的 <code>/v1/chat/completions</code>，可直接填进 Chatbox、Cherry Studio 等客户端或脚本；也有原生 <code>/v1/items</code>、<code>/v1/ask</code>。不对外网开放，Key 可随时重置。</p>
     <h3>隐私</h3>
-    <p>默认完全本地运行，不联网、不上传、不埋点。只有你在「AI 模型设置」里填入自己的大模型 Key 并启用后，提问时才会把当前选中项的路径/大小/说明发给所填接口；本地规则速答始终离线。卸载：直接删除程序文件夹即可。</p>`;
+    <p>默认完全本地运行，不联网、不上传、不埋点。只有你填入自己的大模型 Key 且当前模式不是「本地规则」时，提问才会把当前选中项的路径/大小/说明发给所填接口；本地规则速答与本地接口始终离线。卸载：直接删除程序文件夹即可。</p>`;
   $('#aboutModal').hidden = false;
 });
 
 $('#aiCfgSave').addEventListener('click', async () => {
-  const payload = {
-    baseUrl: $('#aiBase').value.trim(), model: $('#aiModel').value.trim(),
-    apiKey: $('#aiKey').value.trim(), enabled: $('#aiEnabled').checked,
-  };
+  const payload = aiCfgFormValues();
   try {
     S.aiCfg = await call('aiSaveConfig', payload);
     $('#aiModal').hidden = true;
-    toast(S.aiCfg.hasKey ? `已保存：使用 ${S.aiCfg.model} 深度思考` : '已保存：未填写 Key，继续使用本地规则速答');
+    const c = S.aiCfg;
+    if (c.mode === 'local') toast('已保存：本地规则速答（离线）');
+    else if (!c.hasKey) toast('已保存：还没填模型 Key，暂走本地规则速答');
+    else if (c.mode === 'hybrid') toast(`已保存：协同模式（本地判定 + ${c.model} 深度解读）`);
+    else toast(`已保存：大模型 ${c.model} 逐题思考`);
+    const srv = c.server || {};
+    if (srv.enabled && srv.running) toast(`本地接口已就绪：${srv.url}/v1 · 端口 ${srv.actualPort || srv.port}`);
+    else if (srv.enabled && !srv.running) toast('本地接口启动失败：' + (srv.error || '未知原因') + '（可能端口被占用，换个端口再保存）', true);
     if (S.aiTab === 'ai') renderAI();
   } catch (e) { toast('保存失败：' + e.message, true); }
 });
 $('#aiCfgClear').addEventListener('click', async () => {
   try {
-    S.aiCfg = await call('aiSaveConfig', {
-      baseUrl: $('#aiBase').value.trim(), model: $('#aiModel').value.trim(),
-      clearKey: true, enabled: $('#aiEnabled').checked,
-    });
-    renderAiCfgModal(); toast('已清除 Key，回到本地规则速答');
+    S.aiCfg = await call('aiSaveConfig', { ...aiCfgFormValues(), clearKey: true });
+    renderAiCfgModal(); toast('已清除模型 Key，回到本地规则速答');
     if (S.aiTab === 'ai') renderAI();
   } catch (e) { toast('清除失败：' + e.message, true); }
 });

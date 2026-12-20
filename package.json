@@ -1,6 +1,6 @@
 {
   "name": "clean-master",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "清理助手 Pro — 看懂每一个文件，安全地释放 C/D 盘空间",
   "main": "main.js",
   "author": "Clean Master",
@@ -14,12 +14,13 @@
     "appId": "com.cleanmaster.app",
     "productName": "清理助手",
     "directories": {
-      "output": "dist-v10"
+      "output": "dist-v11"
     },
     "icon": "assets/icon.ico",
     "files": [
       "main.js",
       "preload.js",
+      "ai-server.js",
       "rules.js",
       "engine.js",
       "renderer/**/*",
@@ -57,7 +58,7 @@
   },
   "devDependencies": {
     "@phosphor-icons/core": "^2.1.1",
-    "electron": "32.2.0",
+    "electron": "^45.8.2",
     "electron-builder": "26.18.0"
   }
 }

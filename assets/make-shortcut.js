@@ -3,7 +3,7 @@ const { app, shell } = require('electron');
 const path = require('path');
 
 app.whenReady().then(() => {
-  const exe = 'D:\\CleanMaster\\dist-v10\\win-unpacked\\清理助手.exe';
+  const exe = 'D:\\CleanMaster\\dist-v11\\win-unpacked\\清理助手.exe';
   const lnk = 'D:\\桌面\\清理助手 Pro.lnk';
   const ok = shell.writeShortcutLink(lnk, {
     target: exe,

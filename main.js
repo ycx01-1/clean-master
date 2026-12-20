@@ -33,56 +33,115 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   // 渲染进程报错打到主进程日志，便于排查
   win.webContents.on('console-message', (e, level, message) => { if (level >= 2) console.log('[renderer]', message); });
+  // 临时截图钩子（仅开发验证用，环境变量 CM_SHOT 触发，打包前移除）
+  if (process.env.CM_SHOT) {
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try {
+          if (process.env.CM_SHOT_SCRIPT) {
+            const r = await win.webContents.executeJavaScript(process.env.CM_SHOT_SCRIPT);
+            console.log('SHOT_SCRIPT_RESULT', JSON.stringify(r));
+          }
+          await new Promise(r => setTimeout(r, Number(process.env.CM_SHOT_WAIT || 800)));
+          const img = await win.webContents.capturePage();
+          fs.writeFileSync(process.env.CM_SHOT, img.toPNG());
+          console.log('SHOT', process.env.CM_SHOT);
+        } catch (e) { console.log('SHOT_ERR', e.message); }
+        app.quit();
+      }, Number(process.env.CM_SHOT_DELAY || 12000));
+    });
+  }
 }
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = process.env.CM_SHOT ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     createWindow();
+    try { await applyAiServer(); } catch (e) { console.log('[ai-server]', e && e.message); }
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => { try { aiServer.stop(); } catch {} });
 }
 
 // ---------- IPC：把引擎能力暴露给渲染进程 ----------
 function reply(event, id, ok, data) {
   event.reply('engine:result', { id, ok, data });
 }
-// ---------- AI：可选接入 OpenAI 兼容大模型（DeepSeek / Kimi / 通义 等） ----------
+// ---------- AI：本地规则引擎 + 可选大模型 + 本地开放接口 ----------
+const crypto = require('crypto');
+const localAI = require('./renderer/ai.js'); // 同一套规则引擎，主进程也能用（UMD）
+const aiServer = require('./ai-server');
 const AI_FILE = path.join(engine.dataDir, 'ai-config.json');
+const AI_MODES = ['local', 'hybrid', 'remote'];
+let scanState = { drive: '', time: 0, items: [] };
+
+function aiReadFile() {
+  try { return JSON.parse(fs.readFileSync(AI_FILE, 'utf8')) || {}; } catch { return {}; }
+}
+function aiWriteFile(obj) {
+  fs.mkdirSync(engine.dataDir, { recursive: true });
+  fs.writeFileSync(AI_FILE, JSON.stringify(obj, null, 2));
+}
+function genLocalKey() { return 'cm-' + crypto.randomBytes(20).toString('hex'); }
 function aiLoad() {
-  let c = {};
-  try { c = JSON.parse(fs.readFileSync(AI_FILE, 'utf8')); } catch {}
+  const c = aiReadFile();
   const envKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || '';
+  const port = Number(c.serverPort);
   return {
     baseUrl: c.baseUrl || process.env.AI_BASE_URL || 'https://api.deepseek.com/v1',
     model: c.model || process.env.AI_MODEL || 'deepseek-chat',
     apiKey: c.apiKey || envKey || '',
-    enabled: c.enabled !== false,
+    mode: AI_MODES.includes(c.mode) ? c.mode : (c.enabled === false ? 'local' : 'hybrid'),
+    serverEnabled: c.serverEnabled !== false,
+    serverPort: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 17890,
+    localKey: String(c.localKey || ''),
   };
 }
 function aiPublic() {
   const c = aiLoad();
-  return { baseUrl: c.baseUrl, model: c.model, enabled: c.enabled, hasKey: !!c.apiKey, keyTail: c.apiKey ? c.apiKey.slice(-4) : '' };
+  const st = aiServer.status();
+  return {
+    baseUrl: c.baseUrl, model: c.model, hasKey: !!c.apiKey, keyTail: c.apiKey ? c.apiKey.slice(-4) : '',
+    mode: c.mode,
+    server: {
+      enabled: c.serverEnabled,
+      port: c.serverPort,
+      running: !!st.running,
+      actualPort: st.running ? st.port : 0,
+      url: st.running ? st.url : `http://127.0.0.1:${c.serverPort}`,
+      error: st.error || '',
+      key: c.localKey,
+      keyTail: c.localKey ? c.localKey.slice(-4) : '',
+    },
+  };
 }
-function aiSave(p) {
-  let raw = {};
-  try { raw = JSON.parse(fs.readFileSync(AI_FILE, 'utf8')); } catch {}
+async function aiSave(p) {
+  const raw = aiReadFile();
   const cur = aiLoad();
   const next = {
-    baseUrl: String(p.baseUrl || cur.baseUrl || '').trim(),
-    model: String(p.model || cur.model || '').trim(),
-    enabled: p.enabled !== false,
+    baseUrl: p.baseUrl != null ? String(p.baseUrl).trim() : cur.baseUrl,
+    model: p.model != null ? String(p.model).trim() : cur.model,
+    mode: p.mode && AI_MODES.includes(p.mode) ? p.mode : cur.mode,
+    serverEnabled: p.serverEnabled != null ? !!p.serverEnabled : cur.serverEnabled,
+    serverPort: cur.serverPort,
   };
-  const key = p.clearKey ? '' : ((p.apiKey && String(p.apiKey).trim()) || raw.apiKey || '');
-  if (key) next.apiKey = key;
-  fs.mkdirSync(engine.dataDir, { recursive: true });
-  fs.writeFileSync(AI_FILE, JSON.stringify(next, null, 2));
+  if (p.serverPort != null && p.serverPort !== '') {
+    const pt = Number(p.serverPort);
+    if (!(Number.isInteger(pt) && pt >= 1024 && pt <= 65535)) throw new Error('端口需为 1024–65535 之间的整数');
+    next.serverPort = pt;
+  }
+  if (p.clearKey) { /* 不写入 apiKey */ }
+  else if (p.apiKey && String(p.apiKey).trim()) next.apiKey = String(p.apiKey).trim();
+  else if (raw.apiKey) next.apiKey = raw.apiKey;
+  next.localKey = (p.regenerateKey || !cur.localKey) ? genLocalKey() : cur.localKey;
+  aiWriteFile(next);
+  await applyAiServer();
   return aiPublic();
 }
 async function aiChat(p) {
@@ -117,10 +176,117 @@ async function aiChat(p) {
   } finally { clearTimeout(timer); }
 }
 
+/* ---------- 扫描结果快照（渲染进程同步过来，供本地接口与协同问答使用） ---------- */
+function findScanItem(p) {
+  const items = scanState.items || [];
+  if (!p) return null;
+  if (p.id) return items.find(i => i && i.id === p.id) || null;
+  const np = s => String(s || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  if (p.path) { const k = np(p.path); return items.find(i => i && (i.paths || []).some(x => np(x) === k)) || null; }
+  if (p.name) {
+    const k = String(p.name).toLowerCase();
+    return items.find(i => i && String(i.name || '').toLowerCase() === k)
+      || items.find(i => i && String(i.name || '').toLowerCase().includes(k)) || null;
+  }
+  return null;
+}
+function matchItemByText(text, items) {
+  const t = String(text || '').toLowerCase();
+  let best = null, bestLen = 0;
+  for (const it of (items || [])) {
+    if (!it || it.missing) continue;
+    const name = String(it.name || '').toLowerCase();
+    if (name.length >= 2 && t.includes(name) && name.length > bestLen) { best = it; bestLen = name.length; }
+    for (const pp of (it.paths || [])) {
+      const base = path.basename(String(pp || '')).toLowerCase();
+      if (base.length >= 3 && t.includes(base) && base.length > bestLen) { best = it; bestLen = base.length; }
+    }
+  }
+  return best;
+}
+function listScanItems() {
+  const items = (scanState.items || []).filter(i => i && !i.missing);
+  const label = { safe: '放心删', caution: '看清楚再删', keep: '别直接删' };
+  return {
+    drive: scanState.drive, scannedAt: scanState.time, count: items.length,
+    totalBytes: items.reduce((a, i) => a + (i.bytes || 0), 0),
+    items: items.map(i => ({
+      id: i.id, name: i.name, cat: i.cat, risk: i.risk, riskLabel: label[i.risk] || '',
+      bytes: i.bytes || 0, files: i.files || 0, paths: i.paths || [], cmd: i.cmd || null,
+    })),
+  };
+}
+
+/* ---------- 统一问答入口：本地规则先出「本地判定」，再按模式决定是否交给大模型 ----------
+ * mode: local = 只用本地规则；hybrid = 本地判定 + 模型在结论框架内解读；remote = 纯大模型
+ * 没有配置模型 Key 时，任何模式都自动落到 local。模型失败时也会回退 local 并带上 fallback 原因。
+ */
+async function aiAnswer(p) {
+  const q = String((p && p.question) || '').trim();
+  if (!q) throw new Error('question 不能为空');
+  const c = aiLoad();
+  const drive = p.drive || scanState.drive || '';
+  const items = scanState.items || [];
+  const item = p.item || null;
+  const local = item ? localAI.answer(q, item, p.detail || null) : localAI.answerGlobal(q, items, drive);
+  const wantMode = AI_MODES.includes(p.mode) ? p.mode : c.mode;
+  const effMode = (wantMode === 'local' || !c.apiKey) ? 'local' : wantMode;
+  if (effMode === 'local') return { engine: 'local', answer: local, local };
+  const sys = effMode === 'hybrid'
+    ? (item ? localAI.context(item, p.detail || null, local) : localAI.contextGlobal(items, local, drive))
+    : (item ? localAI.context(item, p.detail || null) : localAI.contextGlobal(items, null, drive));
+  try {
+    const r = await aiChat({ question: q, system: sys });
+    return { engine: effMode, answer: r.text, local, model: r.model || c.model };
+  } catch (e) {
+    return { engine: 'local', answer: local, local, fallback: (e && e.message) || String(e) };
+  }
+}
+
+// 本地开放接口的问答回调：/v1/ask 与 /v1/chat/completions 共用同一条流水线
+async function apiAsk(body) {
+  const b = body || {};
+  const q = String(b.question || '').trim();
+  if (!q) throw new Error('question 不能为空');
+  let item = null;
+  if (b.item) item = b.item.name ? b.item : findScanItem(b.item);
+  if (!item) item = findScanItem(b);
+  if (!item && b.autoMatch !== false) item = matchItemByText(q, scanState.items || []);
+  const r = await aiAnswer({ question: q, item, mode: b.mode, drive: b.drive });
+  const meta = item ? { id: item.id, name: item.name, risk: item.risk, bytes: item.bytes || 0, path: (item.paths || [])[0] || '' } : null;
+  return { engine: r.engine, answer: r.answer, local: r.local, model: r.model || null, fallback: r.fallback || null, item: meta };
+}
+
+async function applyAiServer() {
+  let c = aiLoad();
+  if (!c.localKey) {
+    const raw = aiReadFile(); raw.localKey = genLocalKey(); aiWriteFile(raw);
+    c = aiLoad();
+  }
+  if (!c.serverEnabled) { await aiServer.stop(); return; }
+  try {
+    await aiServer.start({
+      port: c.serverPort, key: c.localKey, version: app.getVersion(),
+      api: {
+        health: () => ({ mode: c.mode, model: c.model, hasModelKey: !!c.apiKey, drive: scanState.drive, items: (scanState.items || []).filter(i => i && !i.missing).length }),
+        items: listScanItems,
+        ask: apiAsk,
+      },
+    });
+  } catch (e) {
+    console.log('[ai-server] 启动失败:', e.message);
+  }
+}
+
 const handlers = {
   'aiConfig': async () => aiPublic(),
   'aiSaveConfig': async (p) => aiSave(p || {}),
   'aiChat': async (p) => aiChat(p || {}),
+  'aiAnswer': async (p) => aiAnswer(p || {}),
+  'syncItems': async (p) => {
+    scanState = { drive: String((p && p.drive) || ''), time: Date.now(), items: Array.isArray(p && p.items) ? p.items : [] };
+    return { ok: true, count: scanState.items.length };
+  },
   'env': async () => engine.env(),
   'rules': async (p) => {
     const list = engine.rulesFor(p.drive);
@@ -167,8 +333,9 @@ const handlers = {
   },
   'duplicates': async (p) => {
     const groups = [];
-    const r = await engine.findDuplicates(p.drive, { minMB: p.min || 20 }, g => groups.push(g));
-    return { groups: r.groups.length ? r.groups : groups, scanned: r.scanned, elapsed: r.elapsed };
+    const onProgress = d => { try { if (win && !win.isDestroyed()) win.webContents.send('dup:progress', d); } catch {} };
+    const r = await engine.findDuplicates(p.drive, { minMB: p.min || 20, onProgress }, g => groups.push(g));
+    return { groups: r.groups.length ? r.groups : groups, scanned: r.scanned, elapsed: r.elapsed, truncated: !!r.truncated };
   },
   'stage': async (p) => engine.stage(p.paths),
   'staging': async () => ({ entries: engine.listStaging() }),

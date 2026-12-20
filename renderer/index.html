@@ -175,29 +175,68 @@
   </div>
 </footer>
 
-<!-- 大模型设置弹窗 -->
+<!-- AI 与本地接口设置弹窗 -->
 <div class="modal" id="aiModal" hidden>
   <div class="modal-mask" data-close-ai></div>
   <div class="modal-card">
-    <div class="modal-head"><h2>AI 模型设置（深度思考）</h2><button class="x" data-close-ai><span data-ico="x" data-ico-size="15"></span></button></div>
+    <div class="modal-head"><h2>AI 与本地接口设置</h2><button class="x" data-close-ai><span data-ico="x" data-ico-size="15"></span></button></div>
     <div class="cfg-form">
+      <div class="cfg-sec"><span data-ico="robot" data-ico-size="14"></span>大模型（可选，用于深度思考）</div>
+      <div class="cfg-row">
+        <label>回答模式</label>
+        <div class="seg" id="aiMode" role="radiogroup" aria-label="AI 回答模式">
+          <button type="button" class="seg-btn" data-mode="local" role="radio">本地规则</button>
+          <button type="button" class="seg-btn" data-mode="hybrid" role="radio">协同（推荐）</button>
+          <button type="button" class="seg-btn" data-mode="remote" role="radio">仅大模型</button>
+        </div>
+        <span class="cfg-hint" id="aiModeHint"></span>
+      </div>
       <div class="cfg-row">
         <label for="aiBase">接口地址（OpenAI 兼容）</label>
         <input id="aiBase" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
-        <span class="cfg-hint">支持 DeepSeek、通义千问兼容模式、Kimi、OpenAI 等任何 OpenAI 兼容接口。地址与 Key 只保存在本机。</span>
+        <span class="cfg-hint">支持 DeepSeek、通义千问、Kimi、智谱、OpenAI、本地 Ollama 等任何 OpenAI 兼容接口。地址与 Key 只保存在本机。</span>
       </div>
       <div class="cfg-row">
         <label for="aiModel">模型名称</label>
-        <input id="aiModel" type="text" spellcheck="false" placeholder="deepseek-chat，深度思考填 deepseek-reasoner">
+        <input id="aiModel" type="text" spellcheck="false" placeholder="deepseek-chat（深度思考可填 deepseek-reasoner）">
       </div>
       <div class="cfg-row">
         <label for="aiKey">API Key</label>
         <input id="aiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-...">
         <span class="cfg-hint" id="aiKeyHint">留空表示不修改已保存的 Key。</span>
       </div>
-      <label class="cfg-check"><input id="aiEnabled" type="checkbox" checked><span>启用大模型回答（关闭则只用本地规则速答）</span></label>
+
+      <div class="cfg-sec"><span data-ico="key" data-ico-size="14"></span>本地开放接口（给别的程序接入用）</div>
+      <div class="cfg-row">
+        <div class="cfg-switch-row">
+          <label class="cfg-check"><input id="aiSrvEnabled" type="checkbox" checked><span>开启本地接口（仅本机 127.0.0.1 可访问）</span></label>
+          <span class="srv-status" id="aiSrvStatus">—</span>
+        </div>
+        <div class="cfg-inline">
+          <span class="cfg-inline-lbl">接口地址</span>
+          <input id="aiSrvUrl" type="text" readonly spellcheck="false">
+          <button type="button" class="btn sm" id="aiSrvCopyUrl"><span data-ico="copy" data-ico-size="13"></span>复制</button>
+        </div>
+        <div class="cfg-inline">
+          <span class="cfg-inline-lbl">访问 Key</span>
+          <input id="aiSrvKey" type="text" readonly spellcheck="false">
+          <button type="button" class="btn sm" id="aiSrvCopyKey"><span data-ico="copy" data-ico-size="13"></span>复制</button>
+          <button type="button" class="btn sm" id="aiSrvRegen" title="生成新 Key，旧 Key 立即失效">重置</button>
+        </div>
+        <div class="cfg-inline">
+          <span class="cfg-inline-lbl">监听端口</span>
+          <input id="aiSrvPort" class="port" type="text" inputmode="numeric" spellcheck="false" placeholder="17890">
+          <span class="cfg-hint">改端口后保存生效</span>
+        </div>
+        <span class="cfg-hint">把「接口地址」和「访问 Key」填进任何支持 OpenAI 兼容接口的客户端或脚本，模型填 <code>cleanmaster-pro</code>，就能在别的软件里直接问清理助手（例如："微信缓存能删吗？""总共能释放多少空间？"）。接口只在本机回环地址监听，不对外网开放；Key 可随时重置。</span>
+        <details class="cfg-more">
+          <summary>查看接入示例（curl / OpenAI 客户端 / 原生接口）</summary>
+          <pre id="aiSrvExample"></pre>
+        </details>
+      </div>
+
       <div class="cfg-actions">
-        <button class="btn link" id="aiCfgClear" title="清除已保存的 Key，回到本地速答">清除 Key</button>
+        <button class="btn link" id="aiCfgClear" title="清除已保存的大模型 Key">清除模型 Key</button>
         <span class="grow"></span>
         <button class="btn" data-close-ai>取消</button>
         <button class="btn primary" id="aiCfgSave">保存</button>

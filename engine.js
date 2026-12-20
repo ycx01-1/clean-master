@@ -5,6 +5,7 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { RULES } = require('./rules');
 
 const HOME = os.homedir();
@@ -398,7 +399,8 @@ function env() {
       if (!fs.existsSync(letter + ':\\')) continue;
       const s = fs.statfsSync(letter + ':\\');
       const total = s.blocks * s.bsize, free = s.bavail * s.bsize;
-      if (!total) continue;
+      // 过滤 EFI/恢复分区、空读卡器等「有盘符但只有几 MB」的伪磁盘（曾导致默认选中 E:、一条规则都没有）
+      if (total < 1024 ** 3) continue;
       drives.push({ letter, total, free });
     } catch {}
   }
@@ -467,13 +469,198 @@ async function bigFiles(drive, minMB = 100, onFound) {
 }
 
 // ---------- 重复文件识别 ----------
-// 三级策略：按大小分组 → 采样哈希快筛 → 全量 SHA256 确认
-// 只扫 ≥ minMB 的文件（小文件重复意义不大且数量巨大）
+// 三级策略：快速收集 ≥minMB 的文件（大小+扩展名分组）→ 采样哈希快筛 → 全量 SHA256 确认
+// Windows 下优先走 PowerShell + 内嵌 C# 并行枚举：目录遍历时顺带拿到文件大小（不逐个 open 文件），
+// C 盘 90 万文件实测 ~14s；直接 fs.stat 逐个查要 150s+（Electron 下 CreateFile 开销极高）。
 const DUP_SKIP_DIRS = new Set([
   'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
   '$Recycle.Bin', 'System Volume Information', 'Config.Msi',
   '_清理暂存区', 'node_modules', '$WinREAgent', 'Recovery',
 ]);
+
+// 内嵌 C#（仅 ASCII 源码）：DirectoryInfo.GetFileSystemInfos() 一次枚举同时给出文件大小/时间；
+// 逐层 frontier 并行（8 线程）；命中 ≥minBytes 的行即时写入 outPath，超时被杀也能拿到已扫到的部分。
+const DUP_SCAN_CS = [
+  'using System;',
+  'using System.IO;',
+  'using System.Collections.Generic;',
+  'using System.Collections.Concurrent;',
+  'using System.Diagnostics;',
+  'using System.Text;',
+  'using System.Threading;',
+  'using System.Threading.Tasks;',
+  'public static class DupScan {',
+  '  static readonly HashSet<string> SKIP = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {',
+  '    "Windows","Program Files","Program Files (x86)","ProgramData","$Recycle.Bin",',
+  '    "System Volume Information","Config.Msi","node_modules","$WinREAgent","Recovery",',
+  '    "_\\u6E05\\u7406\\u6682\\u5B58\\u533A"',
+  '  };',
+  '  public static string Run(string root, long minBytes, string outPath) {',
+  '    var sw = Stopwatch.StartNew();',
+  '    long seen = 0, matched = 0;',
+  '    object wlock = new object();',
+  '    StreamWriter writer = new StreamWriter(outPath, false, new UTF8Encoding(false));',
+  '    writer.AutoFlush = true;',
+  '    string rp = root.StartsWith(@"\\\\?\\") ? root : @"\\\\?\\" + root;',
+  '    var frontier = new List<string> { rp };',
+  '    int lastReport = 0;',
+  '    while (frontier.Count > 0) {',
+  '      var next = new ConcurrentBag<string>();',
+  '      Parallel.ForEach(frontier, new ParallelOptions { MaxDegreeOfParallelism = 8 }, cur => {',
+  '        FileSystemInfo[] items = null;',
+  '        try { items = new DirectoryInfo(cur).GetFileSystemInfos(); } catch { }',
+  '        if (items == null) return;',
+  '        foreach (var fi in items) {',
+  '          try {',
+  '            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;',
+  '            if (fi is DirectoryInfo) {',
+  '              if (SKIP.Contains(fi.Name)) continue;',
+  '              next.Add(fi.FullName);',
+  '            } else if (fi is FileInfo) {',
+  '              Interlocked.Increment(ref seen);',
+  '              var f = (FileInfo)fi;',
+  '              if (f.Length >= minBytes) {',
+  '                string p = f.FullName.StartsWith(@"\\\\?\\") ? f.FullName.Substring(4) : f.FullName;',
+  '                long mt = (long)(f.LastWriteTimeUtc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;',
+  '                string line = f.Length.ToString() + "\\t" + mt.ToString() + "\\t" + p;',
+  '                lock (wlock) { try { writer.WriteLine(line); } catch { } }',
+  '                Interlocked.Increment(ref matched);',
+  '              }',
+  '            }',
+  '          } catch { }',
+  '        }',
+  '      });',
+  '      if (lastReport == 0 || sw.ElapsedMilliseconds - lastReport >= 400) {',
+  '        lastReport = (int)sw.ElapsedMilliseconds;',
+  '        Console.WriteLine("PROGRESS " + Interlocked.Read(ref seen) + " " + sw.ElapsedMilliseconds);',
+  '      }',
+  '      frontier = new List<string>(next);',
+  '    }',
+  '    try { writer.Close(); } catch { }',
+  '    return "DONE seen=" + seen + " matched=" + matched + " ms=" + sw.ElapsedMilliseconds;',
+  '  }',
+  '}',
+].join('\r\n');
+
+function buildDupScanPs(root, minBytes, outPath) {
+  const q = s => String(s).replace(/'/g, "''");
+  return '\uFEFF' + "$ErrorActionPreference='Stop'\r\n$src = @'\r\n" + DUP_SCAN_CS + "\r\n'@\r\n"
+    + 'Add-Type -TypeDefinition $src -Language CSharp\r\n'
+    + "[DupScan]::Run('" + q(root) + "', " + minBytes + ", '" + q(outPath) + "')\r\n";
+}
+
+function parseDupOut(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line) continue;
+    const a = line.indexOf('\t'); if (a < 0) continue;
+    const b = line.indexOf('\t', a + 1); if (b < 0) continue;
+    const p = line.slice(b + 1);
+    const size = Number(line.slice(0, a)) || 0;
+    out.push({ path: p, size, mtime: Number(line.slice(a + 1, b)) || 0, ext: (path.extname(p) || '(无)').toLowerCase() });
+  }
+  return out;
+}
+
+// 快路径：返回 { files, truncated }；环境不支持或失败返回 null（调用方回退到纯 Node 遍历）
+function collectWinDups(drive, minBytes, emit, timeout) {
+  return new Promise(resolve => {
+    const { spawn } = require('child_process');
+    const root = String(drive).replace(/[\\/:]/g, '') + ':\\';
+    const tag = process.pid + '-' + Date.now();
+    const outPath = path.join(os.tmpdir(), 'cm-dup-' + tag + '.txt');
+    const psPath = path.join(os.tmpdir(), 'cm-dup-' + tag + '.ps1');
+    let finished = false, timedOut = false, buf = '', summary = null;
+    try { fs.writeFileSync(psPath, buildDupScanPs(root, minBytes, outPath), 'utf8'); }
+    catch { return resolve(null); }
+
+    const cleanup = () => { try { fs.unlinkSync(psPath); } catch {} };
+    const collectPartial = () => {
+      try { if (fs.existsSync(outPath)) return parseDupOut(fs.readFileSync(outPath, 'utf8')); } catch {}
+      return null;
+    };
+    let proc;
+    try {
+      proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch { cleanup(); return resolve(null); }
+
+    const timer = setTimeout(() => { timedOut = true; try { proc.kill(); } catch {} }, Math.max(5000, timeout));
+    const done = result => {
+      if (finished) return; finished = true;
+      clearTimeout(timer);
+      cleanup();
+      try { fs.unlinkSync(outPath); } catch {}
+      resolve(result);
+    };
+    proc.on('error', () => done(null));
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', chunk => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (line.startsWith('PROGRESS ')) {
+          const p = line.split(' ');
+          try { emit({ phase: 'walk', seen: Number(p[1]) || 0 }); } catch {}
+        } else if (line.startsWith('DONE ')) summary = line;
+      }
+    });
+    proc.stderr.on('data', () => {});
+    proc.on('close', code => {
+      if (finished) return;
+      const files = collectPartial();
+      if (files && summary && code === 0) return done({ files, truncated: false });
+      if (files && timedOut) return done({ files, truncated: true });
+      done(null);
+    });
+  });
+}
+
+// 慢路径（回退）：纯 Node 异步批量 readdir + 批量 stat
+async function collectNodeDups(root, minBytes, emit, t0, timeout) {
+  const CONC = 128, BATCH = 2048;
+  const queue = [root];
+  const filePaths = [];
+  let truncated = false, dirsDone = 0;
+  while (queue.length) {
+    if (Date.now() - t0 > timeout) { truncated = true; break; }
+    const batch = queue.splice(0, CONC);
+    const lists = await Promise.all(batch.map(async cur => {
+      try { return { cur, ds: await fsp.readdir(cur, { withFileTypes: true }) }; }
+      catch { return { cur, ds: null }; }
+    }));
+    dirsDone += batch.length;
+    try { emit({ phase: 'walk', dirs: dirsDone, seen: filePaths.length }); } catch {}
+    for (const { cur, ds } of lists) {
+      if (!ds) continue;
+      for (const d of ds) {
+        if (d.isSymbolicLink()) continue;
+        const fp = path.join(cur, d.name);
+        if (d.isDirectory()) {
+          if (DUP_SKIP_DIRS.has(d.name)) continue;
+          // 只读识别，不能套用「整项删除」的受保护路径判断，否则 Downloads/Desktop 等会被跳过
+          if (norm(fp).toLowerCase() === norm(ROOT).toLowerCase()) continue;
+          queue.push(fp);
+        } else if (d.isFile()) filePaths.push(fp);
+      }
+    }
+  }
+  const files = [];
+  for (let i = 0; i < filePaths.length; i += BATCH) {
+    if (Date.now() - t0 > timeout) { truncated = true; break; }
+    const batch = filePaths.slice(i, i + BATCH);
+    const stats = await Promise.all(batch.map(fp => fsp.stat(fp).catch(() => null)));
+    for (let j = 0; j < stats.length; j++) {
+      const st = stats[j];
+      if (!st || st.size < minBytes) continue;
+      const fp = batch[j];
+      files.push({ path: fp, size: st.size, mtime: st.mtimeMs, ext: (path.extname(fp) || '(无)').toLowerCase() });
+    }
+    try { emit({ phase: 'collect', scanned: files.length, seen: i + batch.length, total: filePaths.length }); } catch {}
+  }
+  return { files, truncated };
+}
 
 async function hashFile(fp, full) {
   return new Promise(resolve => {
@@ -511,58 +698,61 @@ async function hashFile(fp, full) {
   });
 }
 
-async function findDuplicates(drive, { minMB = 20, onProgress } = {}, onFound) {
-  const root = drive + ':\\';
+async function mapLimit(list, limit, fn) {
+  const out = new Array(list.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+async function findDuplicates(drive, { minMB = 20, onProgress, timeout = 150000 } = {}, onFound) {
   const t0 = Date.now();
-  const bySize = new Map();     // size -> [ {path, ext, mtime} ]
-  const stack = [root];
-  let scanned = 0;
+  const root = String(drive).replace(/[\\/:]/g, '') + ':\\';
+  const minBytes = minMB * 1024 * 1024;
+  let lastEmit = 0;
+  const emit = d => {
+    if (!onProgress) return;
+    const now = Date.now(); if (now - lastEmit < 200) return; lastEmit = now;
+    try { onProgress(d); } catch {}
+  };
 
-  // 阶段1：遍历收集候选（按大小+扩展名分组）
-  while (stack.length) {
-    if (Date.now() - t0 > 120000) break; // 最多 2 分钟
-    const cur = stack.pop();
-    let dh;
-    try { dh = await fsp.opendir(cur); } catch { continue; }
-    try {
-      for await (const d of dh) {
-        if (d.isSymbolicLink()) continue;
-        const fp = path.join(cur, d.name);
-        if (d.isDirectory()) {
-          if (DUP_SKIP_DIRS.has(d.name)) continue;
-          if (isProtected(fp)) continue;
-          stack.push(fp);
-        } else if (d.isFile()) {
-          try {
-            const st = await fsp.stat(fp);
-            scanned++;
-            if (st.size < minMB * 1024 * 1024) continue;
-            const ext = (path.extname(d.name) || '(无)').toLowerCase();
-            const key = st.size + '|' + ext;
-            if (!bySize.has(key)) bySize.set(key, []);
-            bySize.get(key).push({ path: fp, size: st.size, ext, mtime: st.mtimeMs });
-          } catch {}
-        }
-      }
-    } catch {}
-    if (onProgress && scanned % 2000 === 0) onProgress({ phase: 'collect', scanned });
+  // 阶段 1：收集 ≥minBytes 的文件（Windows 快路径 → 失败回退纯 Node）
+  let collected = null;
+  if (process.platform === 'win32') {
+    collected = await collectWinDups(drive, minBytes, emit, timeout);
   }
+  if (!collected) collected = await collectNodeDups(root, minBytes, emit, t0, timeout);
+  const { files: allFiles, truncated } = collected;
+  emit({ phase: 'collect', scanned: allFiles.length, seen: allFiles.length, total: allFiles.length });
 
-  // 阶段2：只对同大小同扩展名≥2 的组做哈希快筛
-  // 同一大小组内文件过多时只取前 12 个（避免 installer 等重复大小的文件哈希爆炸）
-  const candidates = [...bySize.values()]
+  // 阶段 2：按 大小+扩展名 分组，只对 ≥2 的组做哈希
+  const byKey = new Map();
+  for (const f of allFiles) {
+    const key = f.size + '|' + f.ext;
+    let arr = byKey.get(key);
+    if (!arr) { arr = []; byKey.set(key, arr); }
+    arr.push(f);
+  }
+  // 同一大小同扩展名文件过多时只取最近修改的 60 个（避免 installer 等撞大小导致哈希爆炸）
+  const candidates = [...byKey.values()]
     .filter(g => g.length >= 2)
-    .map(g => g.length > 12 ? g.sort((a, b) => a.mtime - b.mtime).slice(0, 12) : g);
+    .map(g => {
+      if (g.length <= 60) return g;
+      return g.sort((a, b) => b.mtime - a.mtime).slice(0, 60);
+    });
+
   const groups = [];
+  const HCONC = 4;
   let hashed = 0;
   for (const g of candidates) {
-    if (Date.now() - t0 > 180000) break;
-    const withHash = [];
-    for (const f of g) {
-      const quick = await hashFile(f.path, false);
-      if (quick) withHash.push({ ...f, quick });
-      hashed++;
-    }
+    if (Date.now() - t0 > timeout * 2) { truncated = true; break; }
+    const quickHashes = await mapLimit(g, HCONC, f => hashFile(f.path, false));
+    const withHash = g.map((f, k) => ({ ...f, quick: quickHashes[k] })).filter(f => f.quick);
+    hashed += g.length;
+    emit({ phase: 'hash', hashed, groups: groups.length });
     // 采样哈希相同的再全量确认
     const byQuick = new Map();
     for (const f of withHash) {
@@ -571,11 +761,8 @@ async function findDuplicates(drive, { minMB = 20, onProgress } = {}, onFound) {
     }
     for (const [q, arr] of byQuick) {
       if (arr.length < 2) continue;
-      const withFull = [];
-      for (const f of arr) {
-        const full = await hashFile(f.path, true);
-        if (full) withFull.push({ ...f, full });
-      }
+      const fullHashes = await mapLimit(arr, HCONC, f => hashFile(f.path, true));
+      const withFull = arr.map((f, k) => ({ ...f, full: fullHashes[k] })).filter(f => f.full);
       const byFull = new Map();
       for (const f of withFull) {
         if (!byFull.has(f.full)) byFull.set(f.full, []);
@@ -598,10 +785,10 @@ async function findDuplicates(drive, { minMB = 20, onProgress } = {}, onFound) {
         if (onFound) onFound(item);
       }
     }
-    if (onProgress) onProgress({ phase: 'hash', hashed, groups: groups.length });
+    emit({ phase: 'hash', hashed, groups: groups.length });
   }
   groups.sort((a, b) => b.wasted - a.wasted);
-  return { groups, scanned, elapsed: Math.round((Date.now() - t0) / 1000) };
+  return { groups, scanned: allFiles.length, elapsed: Math.round((Date.now() - t0) / 100) / 10, truncated };
 }
 
 module.exports = {
