@@ -73,6 +73,10 @@ if (!gotLock) {
 function reply(event, id, ok, data) {
   event.reply('engine:result', { id, ok, data });
 }
+// 扫描进度/边扫边出的结果，实时推给界面（自动发现、大文件扫描）
+function sendScan(payload) {
+  try { if (win && !win.isDestroyed()) win.webContents.send('scan:progress', payload); } catch {}
+}
 // ---------- AI：本地规则引擎 + 可选大模型 + 本地开放接口 ----------
 const crypto = require('crypto');
 const localAI = require('./renderer/ai.js'); // 同一套规则引擎，主进程也能用（UMD）
@@ -324,12 +328,16 @@ const handlers = {
   },
   'discover': async (p) => {
     const out = [];
-    await engine.discover(p.drive, p.min || 0.4, item => out.push(item));
+    await engine.discover(p.drive, p.min || 0.4,
+      item => { out.push(item); sendScan({ kind: 'discover', item }); },
+      d => sendScan(d));
     return { items: out };
   },
   'bigFiles': async (p) => {
-    const found = await engine.bigFiles(p.drive, p.min || 100);
-    return { items: found };
+    const items = await engine.bigFiles(p.drive, p.min || 100,
+      item => sendScan({ kind: 'big', item }),
+      d => sendScan(d));
+    return { items };
   },
   'duplicates': async (p) => {
     const groups = [];

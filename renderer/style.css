@@ -544,6 +544,7 @@ code{font:11.5px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace}
 .bf-main,.disc-main,.stage-main{flex:1;min-width:0}
 .bf-name,.disc-name{font-size:13px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bf-path,.disc-path,.stage-path{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.bf-hint{font-size:10.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bf-size,.disc-size,.stage-size{font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap;font-size:12.5px}
 .stage-row input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);flex:none;margin:0}
 .stage-card{
@@ -599,6 +600,7 @@ code{font:11.5px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace}
 .empty{text-align:center;color:var(--muted);padding:56px 20px}
 .empty p{margin:0 0 4px;font-size:12.5px}
 .empty .tiny{font-size:11px;color:var(--muted)}
+.scan-tip{font-size:12px;color:var(--muted);padding:2px 2px 10px}
 .tiny{font-size:11px;color:var(--muted)}
 
 /* 滚动条 */

@@ -244,6 +244,7 @@ function renderDetail(it) {
   const p = itemPaths(it)[0], d = S.details.get(p);
   const risk = it.risk || (it.auto ? 'caution' : 'safe');
   const v = VERDICT[risk] || VERDICT.caution;
+  const vTitle = it.single && risk === 'keep' ? '别手动删这个文件' : v.title;
   const txt = it.text || autoText(it);
   const types = (d && !d.error && d.ext) ? d.ext.slice(0, 6).map(t => {
     const max = d.ext[0]?.bytes || 1;
@@ -253,6 +254,12 @@ function renderDetail(it) {
     <div class="cmdb"><code>${esc(it.cmd)}</code><button data-copy="${esc(it.cmd)}">${icon('copy', 12)} 复制</button></div>
     <p class="tiny" style="margin-top:6px">${esc(it.cmdNote || '')}</p></div>` : '';
   const canAct = risk !== 'keep';
+  // 单个文件的结论文案要按「文件」说，不能沿用目录那套（缓存/临时目录、下方命令）
+  const vSub = it.single
+    ? (risk === 'safe' ? '这类文件通常用完就没用了（安装包/日志/转储），确认对应软件已装好或不再需要即可移入暂存区。'
+      : risk === 'keep' ? '这是系统或程序正在使用的文件，手动删会出问题；下面的说明写了该在哪里调整。'
+      : '这是你的文件或程序资源，删前先看下面的说明，确认不需要或已有别处备份。')
+    : v.sub;
   const actionBtn = canAct
     ? `<button class="btn" data-reveal="${esc(p)}">${icon('folder-open', 14)}打开位置</button>
        <button class="btn ${selState(it) === 'all' ? '' : 'primary'}" data-pick2="${esc(it.id)}">${selState(it) === 'all' ? '取消选择' : '选择此项'}</button>`
@@ -262,8 +269,8 @@ function renderDetail(it) {
     <h3>${esc(it.name)}</h3>
     <div class="dpath" data-reveal="${esc(p)}">${esc(p)} ${icon('caret-right', 11)}</div>
     <div class="verdict ${risk}">
-      <div class="vd-top"><span class="vd-ico">${icon(v.ico, 16)}</span>${v.title}</div>
-      <div class="vd-sub">${v.sub}</div>
+      <div class="vd-top"><span class="vd-ico">${icon(v.ico, 16)}</span>${esc(vTitle)}</div>
+      <div class="vd-sub">${esc(vSub)}</div>
     </div>
     <div class="kpis">
       <div class="kpi"><b>${it.bytes ? fmt(it.bytes) : (it.noScan ? '—' : '0 B')}</b><span>占用空间</span></div>
@@ -483,7 +490,7 @@ function switchDPTab(tab) {
 }
 
 /* ---------- 交互 ---------- */
-function findItem(id) { return [...S.items, ...S.found].find(x => x.id === id); }
+function findItem(id) { return [...S.items, ...S.found, ...S.bigfiles].find(x => x.id === id); }
 async function openItem(id, expand) {
   const it = findItem(id); if (!it) return;
   S.activeId = id;
@@ -497,6 +504,12 @@ async function openItem(id, expand) {
 async function loadDetail(it) {
   const p = itemPaths(it)[0]; if (!p) return;
   if (S.details.has(p)) return;
+  // 单个文件不用再遍历目录，直接按已知大小给详情（否则会对着文件路径 readdir 报错）
+  if (it.single) {
+    S.details.set(p, { single: true, total: it.bytes || 0, files: 1, newest: it.newest || 0, children: [], ext: [] });
+    if (S.activeId === it.id) renderDetail(it);
+    return;
+  }
   S.details.set(p, null); renderList();
   try { S.details.set(p, await call('detail', p)); }
   catch (e) { S.details.set(p, { error: '读取失败：' + e.message, children: [], total: 0 }); }
@@ -732,47 +745,123 @@ document.addEventListener('click', async e => {
   } catch (e) { toast(e.message, true); }
 });
 
+/* ---------- 扫描流式进度：主进程边扫边推，界面不必等整轮扫完 ---------- */
+let bigBuf = [], discBuf = [], bigSeen = 0, discSeen = 0, lastPaint = 0;
+let bigSeq = 0;
+const bigIds = new Map(); // 路径 → 稳定 id（边扫边长，id 不能随排序变）
+function paintSoon(fn) {
+  const now = Date.now();
+  if (now - lastPaint < 250) return;
+  lastPaint = now; fn();
+}
+// 大文件 → 可解释、可暂存的标准条目（和内置项、自动发现项同一套结构）
+function bigItem(f) {
+  let id = bigIds.get(f.path);
+  if (!id) { id = 'B' + (++bigSeq); bigIds.set(f.path, id); }
+  const name = basename(f.path);
+  const risk = f.risk || 'caution';
+  return {
+    id, name, cat: '大文件', paths: [f.path], single: true,
+    bytes: f.size || 0, files: 1, newest: f.mtime || 0, risk,
+    kinds: f.kind ? [f.kind] : [], hints: f.hint ? [f.hint] : [],
+    text: {
+      what: `这是单个文件「${name}」` + (f.kind ? `，类型是${f.kind}` : '') + `，本身就有 ${fmt(f.size || 0)}。`,
+      why: `全盘扫到它超过 100 MB，路径：${f.path}。单文件占这么多，通常来自安装包、镜像、视频或程序自带资源。`,
+      del: f.hint || '删前先确认这个文件你不再需要，或已有别处备份。',
+      restore: '移入暂存区后随时可还原；彻底删除后不可恢复。',
+    },
+  };
+}
+function mapFound(x, i) {
+  return { ...x, id: 'F' + (i + 1), auto: true, cat: '自动发现', paths: [x.path], risk: x.risk || 'caution',
+    text: { what: `自动发现的大目录「${x.name}」，不在内置清单里。` + (x.kinds?.length ? `主要是${x.kinds.join('、')}。` : '') + (x.hints?.length ? ` 按命名判断：${x.hints.join('；')}` : ''),
+      why: `约 ${fmt(x.bytes)}，${(x.files || 0).toLocaleString()} 个文件。`,
+      del: '不在内置清单里，删除前请展开子项逐个确认，里面可能同时有程序文件和你的数据。',
+      restore: '移入暂存区后随时可还原；彻底删除后不可恢复。' } };
+}
+window.Engine.onScanProgress(d => {
+  if (!d) return;
+  if (d.kind === 'big') {
+    if (d.item) { bigBuf.push(bigItem(d.item)); S.bigfiles = bigBuf.slice().sort((a, b) => b.bytes - a.bytes); }
+    else if (typeof d.seen === 'number') bigSeen = d.seen;
+    paintSoon(() => renderBigFiles(`正在扫描大文件… 已遍历 ${bigSeen.toLocaleString()} 个文件，已找到 ${bigBuf.length} 个超过 100 MB 的文件`));
+  } else if (d.kind === 'discover') {
+    if (d.item) { discBuf.push(d.item); S.found = discBuf.map(mapFound); }
+    else if (typeof d.seen === 'number') discSeen = d.seen;
+    paintSoon(() => renderDiscover(`正在算各目录体积… 已遍历 ${discSeen.toLocaleString()} 个文件，已发现 ${discBuf.length} 个超过 400 MB 的目录`));
+  }
+});
+
 /* ---------- 大文件 ---------- */
 $('#btnBigScan').addEventListener('click', async () => {
   const btn = $('#btnBigScan'); btn.disabled = true; setBtnLabel(btn, 'magnifying-glass', '扫描中…');
-  $('#bigfileList').innerHTML = '<div class="empty"><p>正在全盘扫描大文件，约 1–2 分钟…</p></div>';
+  bigBuf = []; bigSeen = 0; S.bigfiles = []; bigIds.clear(); bigSeq = 0;
+  renderBigFiles('正在扫描大文件…');
   try {
     const r = await call('bigFiles', S.drive, 100);
-    S.bigfiles = r.items || []; renderBigFiles();
+    if (r.items && r.items.length) S.bigfiles = r.items.map(bigItem).sort((a, b) => b.bytes - a.bytes);
+    renderBigFiles();
     toast(`找到 ${S.bigfiles.length} 个超过 100 MB 的文件`);
   } catch (e) { toast(e.message, true); }
   finally { btn.disabled = false; setBtnLabel(btn, 'magnifying-glass', '扫描大文件'); }
 });
-function renderBigFiles() {
+function renderBigFiles(tip) {
   const box = $('#bigfileList');
-  if (!S.bigfiles.length) { box.innerHTML = '<div class="empty"><p>没有找到超过 100 MB 的文件。</p></div>'; return; }
-  box.innerHTML = S.bigfiles.map(f => `<div class="bf-row">
+  if (!S.bigfiles.length) { box.innerHTML = `<div class="empty"><p>${esc(tip || '没有找到超过 100 MB 的文件。')}</p></div>`; return; }
+  box.innerHTML = (tip ? `<div class="scan-tip">${esc(tip)}</div>` : '') + S.bigfiles.map(f => `<div class="bf-row">
     <div class="bf-ico">${icon('file', 18)}</div>
-    <div class="bf-main"><div class="bf-name">${esc(basename(f.path))}</div><div class="bf-path">${esc(f.path)} · ${new Date(f.mtime).toLocaleDateString('zh-CN')}</div></div>
-    <div class="bf-size">${fmt(f.size)}</div>
-    <button class="btn" data-reveal="${esc(f.path)}">${icon('folder-open', 14)}打开位置</button>
+    <div class="bf-main">
+      <div class="bf-name">${esc(f.name)} <span class="tag">${esc((f.kinds || [])[0] || '文件')}</span></div>
+      <div class="bf-path">${esc(f.path)} · ${new Date(f.newest || 0).toLocaleDateString('zh-CN')}</div>
+      <div class="bf-hint">${esc((f.hints || [])[0] || '')}</div>
+    </div>
+    <div><span class="risk ${f.risk}">${RISK_TEXT[f.risk] || '看说明'}</span></div>
+    <div class="bf-size">${fmt(f.bytes)}</div>
+    <button class="btn" data-big-view="${esc(f.id)}">${icon('question', 14)}说明</button>
+    <button class="btn" data-big-stage="${esc(f.id)}">${icon('trash', 14)}移入暂存区</button>
   </div>`).join('');
 }
+async function stageBigFile(id) {
+  const it = S.bigfiles.find(x => x.id === id); if (!it) return;
+  if (!confirm(`把这个文件移入暂存区？\n\n${it.path}\n大小 ${fmt(it.bytes)}\n\n文件不会立刻消失，会移到对应盘的「_清理暂存区」，随时可还原，确认没问题再彻底删除。`)) return;
+  try {
+    const r = await call('stage', [it.path]);
+    const x = (r.results || [])[0];
+    if (x && x.ok) {
+      toast(`已移入暂存区，可释放 ${fmt(x.bytes || it.bytes)}`);
+      S.bigfiles = S.bigfiles.filter(f => f.id !== id);
+      renderBigFiles();
+      await loadStaging();
+    } else toast('移入失败：' + ((x && x.error) || '未知原因'), true);
+  } catch (e) { toast(e.message, true); }
+}
+document.addEventListener('click', e => {
+  const v = e.target.closest('[data-big-view]');
+  if (v) {
+    const it = S.bigfiles.find(x => x.id === v.dataset.bigView); if (!it) return;
+    S.catFilter = null; S.filter = ''; $('#search').value = '';
+    switchView('clean'); openItem(it.id, true); return;
+  }
+  const s = e.target.closest('[data-big-stage]');
+  if (s) stageBigFile(s.dataset.bigStage);
+});
 
 /* ---------- 自动发现 ---------- */
 $('#btnDiscover').addEventListener('click', async () => {
   const btn = $('#btnDiscover'); btn.disabled = true; setBtnLabel(btn, 'binoculars', '发现中…');
-  $('#discoverList').innerHTML = '<div class="empty"><p>正在逐个目录测体积，把大于 400 MB 的找出来…</p></div>';
+  discBuf = []; discSeen = 0; S.found = [];
+  renderDiscover('正在算各目录体积，把大于 400 MB 的找出来…');
   try {
     const r = await call('discover', S.drive, 0.4);
-    S.found = (r.items || []).map((x, i) => ({ ...x, id: 'F' + (i + 1), auto: true, cat: '自动发现', paths: [x.path], risk: x.risk || 'caution',
-      text: { what: `自动发现的大目录「${x.name}」，不在内置清单里。` + (x.kinds?.length ? `主要是${x.kinds.join('、')}。` : '') + (x.hints?.length ? ` 按命名判断：${x.hints.join('；')}` : ''),
-        why: `约 ${fmt(x.bytes)}，${(x.files || 0).toLocaleString()} 个文件。`,
-        del: '不在内置清单里，删除前请展开子项逐个确认，里面可能同时有程序文件和你的数据。',
-        restore: '移入暂存区后随时可还原；彻底删除后不可恢复。' } }));
+    if (r.items && r.items.length) S.found = r.items.map(mapFound);
     renderDiscover(); toast(`发现 ${S.found.length} 个未收录的大目录`);
   } catch (e) { toast(e.message, true); }
   finally { btn.disabled = false; setBtnLabel(btn, 'binoculars', '开始发现'); }
 });
-function renderDiscover() {
+function renderDiscover(tip) {
   const box = $('#discoverList');
-  if (!S.found.length) { box.innerHTML = '<div class="empty"><p>没有发现额外的大目录。</p></div>'; return; }
-  box.innerHTML = S.found.map(f => `<div class="disc-row">
+  if (!S.found.length) { box.innerHTML = `<div class="empty"><p>${esc(tip || '没有发现额外的大目录。')}</p></div>`; return; }
+  box.innerHTML = (tip ? `<div class="scan-tip">${esc(tip)}</div>` : '') + S.found.map(f => `<div class="disc-row">
     <div class="disc-ico">${icon('binoculars', 18)}</div>
     <div class="disc-main"><div class="disc-name">${esc(f.name)} <span class="tag">未收录</span></div><div class="disc-path">${esc(f.path)}</div></div>
     <div><span class="risk ${f.risk}">${RISK_TEXT[f.risk]}</span></div>
