@@ -15,3 +15,9 @@ preview*.png
 
 # 旧图标备份
 assets/*-旧.png
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
